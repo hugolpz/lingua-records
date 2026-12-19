@@ -19,6 +19,7 @@ def api_root(request):
             "query": {
                 "endpoints": {
                     "openapi": request.build_absolute_uri("/api/v1/openapi.json"),
+                    "docs": request.build_absolute_uri("/api/v1/docs/"),
                 },
                 "counts": {"records": Record.objects.count(), "languages": Language.objects.count()},
             },

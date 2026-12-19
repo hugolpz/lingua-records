@@ -53,3 +53,8 @@ class ApiRootTests(TestCase):
 
     def test_openapi_schema(self):
         self.assertEqual(self.client.get("/api/v1/openapi.json").status_code, 200)
+
+    def test_docs_page(self):
+        response = self.client.get("/api/v1/docs/")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "swagger")
