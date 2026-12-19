@@ -15,10 +15,10 @@ Design: [docs/files-database.md](docs/files-database.md). Goal 1 (per-language d
 ## Sync ([design](docs/files-database.md#sync))
 
 - [x] `@hugolpz/lingualibre`: the filename parser handles dump titles (0.3.0, 2026-12-18); 0.4.0 adds `streamCategoryRecordings()` and is used by lingua-libre/front-end, lingualibre.org and `LingualibreDownloadToolJS` (2026-12-19; front-end and lingualibre.org changes uncommitted). 0.5.0 (2026-12-19, first release through `release.yml` and npm trusted publishing): `login()` with a bot password for 5,000 items per request, `limit` defaults to `'max'`, ships `data/languages-by-qids.json`.
-- [ ] Read-only bot password for the sync (grants: Basic rights, High-volume (bot) access) in `config.ini` `[wikimedia_bot]`; check that `login()` returns `highLimits: true`.
-- [ ] Deep backfill (Node): language subcategories → `streamCategoryRecordings()` → `filenameToProperties()` → NDJSON.
+- [ ] Read-only bot password for the sync (grants: Basic rights, High-volume (bot) access) in `config.ini` `[wikimedia_bot]`; check that `login()` returns `highLimits: true`. 2026-12-19: Commons refused the login ("Incorrect username or password"), so the demo ran anonymously; check the bot password name (`Account@BotPasswordName`) and token at Special:BotPasswords.
+- [x] Deep backfill (Node): `sync/backfill.mjs` (`npm run backfill -- --languages ppl,oci,que`, `--categories`, `--all`, `--since`, `--anonymous`): language subcategories → `streamCategoryRecordings()` → `filenameToProperties()` → NDJSON in `tmp/` (2026-12-19).
 - [x] Import languages: `manage.py import_dump --type languages`, 10,995 rows from the package, upserted (2026-12-19).
-- [ ] Import files: `manage.py import_dump --type files`, with the upsert rule.
+- [x] Import files: `manage.py import_dump --type files --file …ndjson`: checks each row, upserts on the title in batches of 5,000 (keeps `first_uploaded_at`), refreshes the languages' summary columns and `commons_category` (2026-12-19). Titles and names use `utf8mb4_bin`: 111 demo titles differ from another only by case.
 - [ ] Live worker: EventStreams client (uploads, moves, deletions) → upsert rule.
 - [ ] Backfill checker: `all-titles.gz` vs the database, monthly.
 - [ ] `first_uploaded_at` for files with several versions (`iilimit=max`).
@@ -36,5 +36,5 @@ Design: [docs/files-database.md](docs/files-database.md). Goal 1 (per-language d
 
 - [x] Local MariaDB: database `lingua_records` (`utf8mb4_unicode_ci`) and password user `lingua_records`, created with `sudo mariadb` and checked (2026-12-19).
 - [x] `config.ini` filled: database and bot credentials (2026-12-19).
-- [ ] Backfill and import `Lingua Libre pronunciation-ppl` (3,983 files), `-oci` (14,254; the category only, not its 6 dialect subcategories) and `-que` (7,533).
+- [x] Backfill and import `Lingua Libre pronunciation-ppl`, `-oci` (the category only, not its 6 dialect subcategories) and `-que`: 25,722 records (ppl 3,978, oci 14,189, que 7,555, of which quh 6 and qxp 2), backfill 74 s anonymously, import 3 s (2026-12-19). One Gascon file (Q35735, a dialect, title without `(iso)`) has no row in `languages`.
 - [ ] Try the endpoints on that data (browsable API and `curl` examples).

@@ -14,5 +14,8 @@
   "author": "hugolpz",
   "dependencies": {
     "@hugolpz/lingualibre": "^0.5.0"
+  },
+  "scripts": {
+    "backfill": "node sync/backfill.mjs"
   }
 }
