@@ -1,0 +1,7 @@
+# Direct dependencies; requirements.txt pins them: uv pip compile requirements.in -o requirements.txt
+Django>=5.2,<5.3
+djangorestframework
+django-filter
+django-cors-headers
+drf-spectacular
+mysqlclient

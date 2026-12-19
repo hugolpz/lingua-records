@@ -1,0 +1,106 @@
+"""
+Tables of lingua-records: `records` (one row per current Lingua Libre file on
+Commons) and `languages`. Data model: docs/files-database.md. No `locutors`
+table: speaker profiles belong to the lingua-libre app.
+"""
+
+from django.db import models
+
+
+class Language(models.Model):
+    """A language QID, from @hugolpz/lingualibre data/languages-by-qids.json."""
+
+    class Type(models.TextChoices):
+        SPOKEN = "spoken"
+        SIGNED = "signed"
+
+    qid = models.CharField(max_length=32, primary_key=True, help_text="Wikidata QID, e.g. Q150")
+    label = models.CharField(max_length=255, help_text="English label")
+    native_label = models.CharField(max_length=255, null=True, blank=True, help_text="Autonym")
+    type = models.CharField(max_length=16, choices=Type.choices, db_index=True)
+    iso639_3 = models.CharField(max_length=16, null=True, blank=True, db_index=True)
+    iso639_1 = models.CharField(max_length=8, null=True, blank=True)
+    lingualibre_id = models.CharField(
+        max_length=32, null=True, blank=True, help_text="Item of the former Lingua Libre Wikibase"
+    )
+    commons_category = models.CharField(
+        max_length=255, null=True, blank=True, help_text="e.g. Lingua Libre pronunciation-fra"
+    )
+
+    # Planned, from Wikidata
+    speakers = models.PositiveBigIntegerField(null=True, blank=True, help_text="Wikidata P1098")
+    latitude = models.FloatField(null=True, blank=True, help_text="Wikidata P625")
+    longitude = models.FloatField(null=True, blank=True, help_text="Wikidata P625")
+    ethnologue_status = models.CharField(
+        max_length=32, null=True, blank=True, help_text="Wikidata P3823 (item QID)"
+    )
+
+    # Summary columns, refreshed after imports and by the live worker
+    records_count = models.PositiveIntegerField(default=0)
+    recordists_count = models.PositiveIntegerField(default=0)
+    locutors_count = models.PositiveIntegerField(default=0)
+    first_uploaded_at = models.DateTimeField(null=True, blank=True)
+    last_uploaded_at = models.DateTimeField(null=True, blank=True)
+
+    db_source = models.CharField(max_length=64, blank=True, default="")
+    db_source_at = models.DateTimeField(null=True, blank=True)
+    db_created_at = models.DateTimeField(auto_now_add=True)
+    db_updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "languages"
+        ordering = ["qid"]
+
+    def __str__(self):
+        return f"{self.qid} {self.label}"
+
+
+class Record(models.Model):
+    """One current Lingua Libre file on Commons: filename properties and file info."""
+
+    title = models.CharField(max_length=255, unique=True, help_text="Without File:, with spaces")
+    page_id = models.PositiveBigIntegerField(null=True, blank=True, unique=True)
+    revision_id = models.PositiveBigIntegerField(null=True, blank=True)
+
+    # From the filename, parsed by @hugolpz/lingualibre filenameToProperties()
+    language = models.ForeignKey(
+        Language,
+        on_delete=models.DO_NOTHING,
+        db_constraint=False,  # titles can carry QIDs missing from `languages`
+        db_column="language_qid",
+        db_index=False,  # covered by the (language_qid, first_uploaded_at) index
+        related_name="records",
+        help_text="P407",
+    )
+    iso639_3 = models.CharField(max_length=16, null=True, blank=True)
+    recordist = models.CharField(max_length=255, help_text="P10893")
+    locutor = models.CharField(max_length=255, help_text="P10894")
+    transcription = models.TextField(help_text="P9533; prefix index on MariaDB")
+    qualifier = models.CharField(max_length=255, null=True, blank=True)
+    media_type = models.CharField(max_length=32, null=True, blank=True, db_index=True, help_text="P1163")
+    parse_warnings = models.JSONField(default=list, blank=True)
+
+    # From the Commons API
+    last_uploader = models.CharField(max_length=255, null=True, blank=True, db_index=True)
+    first_uploaded_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    last_uploaded_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    url = models.CharField(max_length=2000, null=True, blank=True)
+    size = models.PositiveBigIntegerField(null=True, blank=True)
+
+    # Row metadata
+    db_source = models.CharField(max_length=64, blank=True, default="")
+    db_source_at = models.DateTimeField(null=True, blank=True)
+    db_created_at = models.DateTimeField(auto_now_add=True)
+    db_updated_at = models.DateTimeField(auto_now=True)
+    db_notes = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        db_table = "records"
+        indexes = [
+            models.Index(fields=["language", "first_uploaded_at"], name="records_lang_first_idx"),
+            models.Index(fields=["recordist", "first_uploaded_at"], name="records_recordist_first_idx"),
+            models.Index(fields=["locutor", "first_uploaded_at"], name="records_locutor_first_idx"),
+        ]
+
+    def __str__(self):
+        return self.title
