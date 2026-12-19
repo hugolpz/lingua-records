@@ -2,7 +2,7 @@
 
 Design. Tasks: [todo.md](../todo.md). Project overview: [README.md](https://github.com/hugolpz/lingua-libre-datasets/blob/main/README.md) in hugolpz/lingua-libre-datasets.
 
-A fast, read-only copy of the metadata of every Lingua Libre recording on Commons, with a public REST API for dashboards, statistics and dictionaries.
+A fast, read-only copy of the metadata of every Lingua Libre recording on Commons, with a public JSON API for reactive dashboards (insights, activity reports), statistics and dictionaries.
 
 Merged on 2026-12-18 from the former TODO.md, todo2.md and init.md. Moved from hugolpz/lingua-libre-datasets `docs/` on 2026-12-19.
 
@@ -17,15 +17,18 @@ Merged on 2026-12-18 from the former TODO.md, todo2.md and init.md. Moved from h
   - Files and their info come from `@hugolpz/lingualibre` `streamCategoryRecordings()` over the subcategories of [`Category:Lingua Libre pronunciation by language`](https://commons.wikimedia.org/wiki/Category:Lingua_Libre_pronunciation_by_language) (419 language categories on 2026-12-19). It gives the current title, page id, uploader, date, URL and size of each file's latest version: about 4,000 requests for 2M files anonymously (500 per request), about 400 logged in as a bot (5,000 per request, `login()` from 0.5.0).
   - The subcategories are listed first (`list=categorymembers&cmtype=subcat`): `streamCategoryRecordings()` takes category names, it does not walk subcategories.
   - `imageinfo` describes the latest version only: `first_uploaded_at` needs the file history (`iilimit=max`) where a file has several versions.
-- **Filename parsing**: npm [`@hugolpz/lingualibre`](https://www.npmjs.com/package/@hugolpz/lingualibre) ≥ 0.4.0 (source [hugolpz/lingualibre-records](https://github.com/hugolpz/lingualibre-records)), `filenameToProperties`. Single source of truth, also used by lingua-libre/front-end and lingualibre.org. Works on titles without the uploader; problems come back in `warnings`, stored in `parse_warnings`. The backend is Python, so the Node steps live in this repo (`package.json`, `@hugolpz/lingualibre` ^0.4.0) and write NDJSON for the importer.
+- **Filename parsing**: npm [`@hugolpz/lingualibre`](https://www.npmjs.com/package/@hugolpz/lingualibre) ≥ 0.5.0 (source [hugolpz/lingualibre-records](https://github.com/hugolpz/lingualibre-records)), `filenameToProperties`. Single source of truth, also used by lingua-libre/front-end and lingualibre.org. Works on titles without the uploader; problems come back in `warnings`, stored in `parse_warnings`. The backend is Python, so the Node steps live in this repo (`package.json`, `@hugolpz/lingualibre` ^0.5.0) and write NDJSON for the importer.
 - **Schema: one flat `records` table**, plus a `languages` table joined on `language_qid`. Every field of a row comes from one filename and one file, and recordists and locutors have no other attributes here, so normalized `Locutor` / `Recordist` tables would add joins and make upserts harder for little gain. Indexes on `language_qid`, `recordist`, `locutor` and the dates serve the `GROUP BY` / `COUNT(DISTINCT)` queries; benchmark them on 2M rows in MariaDB, and add summary tables refreshed at import only if they are too slow.
+  - **No `locutors` table** (2026-12-19): speaker profiles (gender, place of residence, year of birth, languages, licence) belong to the lingua-libre app (`lingua-libre/locutors/`), which handles that data. This database keeps only the `locutor` name parsed from the filename; a client that needs a profile asks the lingua-libre app.
 - **Live updates: EventStreams `recentchange`**, filtered on `wiki == 'commonswiki'` and the title (`LINGUALIBRE_FILENAME`, `^File:LL-Q\d+.*\.(wav|ogg|webm)$`). It works whatever OAuth consumer or tool uploaded the file, unlike filtering on the Lingua Libre consumers 14580, 14996, 15019. Uploads come as log events (`log_type: upload`); moves and deletions (`move`, `delete`) also matter, as they rename or remove rows.
-- **Titles from dumps, as a checker**: `commonswiki-YYYYMMDD-all-titles.gz` (~1.7 GB, monthly), fetched with `CommonsDownloadTool/helpers/titles_fetcher.py -n 6 -x LL-Q`.
+- **Titles from dumps, as a checker**: `commonswiki-YYYYMMDD-all-titles.gz` (~1.7 GB, monthly) fetched with `CommonsDownloadTool/helpers/titles_fetcher.py -n 6 -x LL-Q` which producing`lingua-libre-filesdata/CommonsDownloadTool/tmp/titles.txt` (76MB),
   - Not affected by the January 2027 sunset of six legacy XML dumps ([Legacy content dumps sunset](https://wikitech.wikimedia.org/wiki/Legacy_content_dumps_sunset), checked 2026-12-18).
   - all-titles also lists redirects (moved files), unflagged: each title it adds goes through the redirect check of the upsert rule.
-- **Stack**: Python 3.11+, Django 5, Django REST Framework, django-filter, django-cors-headers, MariaDB `utf8mb4`.
-  - Local dev: Docker Compose (`web`, `db`, `stream_worker`).
-  - Production: Toolforge (`webservice python3.11 start`, ToolsDB). Toolforge has no systemd: long-running workers go through `toolforge jobs`.
+- **Stack**, modelled on the lingua-libre app (`lingua-libre/lingualibre/settings.py`, `requirements.txt`, `docker-compose.yml`), newer versions allowed: Python 3.11+, Django 5.2 LTS or newer, Django REST Framework, django-filter, django-cors-headers, `mysqlclient`, MariaDB `utf8mb4`.
+  - **All settings of the project in one `.env`** at the repo root (`LingualibreRecordsAPI/.env`, gitignored; `.env.example` committed), for Django, the database and the Node sync alike (2026-12-19). Same settings as lingua-libre's `config.ini`, as environment variables: `DJANGO_PRODUCTION`, `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS`; `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`; `BOT_USERNAME`, `BOT_PASSWORD` for the sync. Django loads it with `python-dotenv`, Node with `node --env-file=.env` (Node 20.6+). Real environment variables win over the file, so Toolforge envvars need no `.env`. `DEBUG` is off in production, which also sets `STRICT_TRANS_TABLES`.
+  - Local dev: the local MariaDB (11.8; no Docker on this machine): database `lingua_records` (`utf8mb4_unicode_ci`) and password user `lingua_records`, created 2026-12-19; credentials in `.env`. Docker Compose (`web`, `db`, `stream_worker`) can come later, like lingua-libre's.
+  - Tests: SQLite when `test` is in `sys.argv`, as in lingua-libre; the `GROUP BY` benchmark runs on MariaDB.
+  - Production: Toolforge (`webservice python3.11 start`, ToolsDB, credentials from `~/replica.my.cnf` through `read_default_file`, as in lingua-libre). Toolforge has no systemd: long-running workers go through `toolforge jobs`.
 - **Repository**: [hugolpz/lingua-records](https://github.com/hugolpz/lingua-records), cloned at `LingualibreRecordsAPI/` inside the hugolpz/lingua-libre-datasets checkout, next to the Goal 1 scripts (2026-12-19). It is its own git repo, ignored there.
 - **Hosting**: Toolforge (ToolsDB), to confirm. With the API as source, no replica is needed, so a Cloud VPS would work too.
 
@@ -85,34 +88,115 @@ Database metadata, prefixed `db_`: they describe the row, not the file, and the 
 
 Composite indexes: (`language_qid`, `first_uploaded_at`), (`recordist`, `first_uploaded_at`), (`locutor`, `first_uploaded_at`).
 
-Other tables:
+`languages`, one row per language QID (draft). Source: `node_modules/@hugolpz/lingualibre/data/languages-by-qids.json` (after `npm ci`), 10,995 languages, imported with `manage.py import_dump --type languages`.
 
-- `languages` from [`data/languages-by-qids.json`](../data/languages-by-qids.json), copied from hugolpz/lingua-libre-datasets on 2026-12-19 (the two copies can drift): 10,995 languages, each with QID (`value`), English `label`, `type` (`spoken` or `signed`), and when known `iso639_3` (7,934), `iso639_1` (172), `lingualibreId` (660), `nativeLabel` (3). Population and coordinates are not in it yet. The same file ships in `@hugolpz/lingualibre` ≥ 0.5.0 as `@hugolpz/lingualibre/data/languages-by-qids.json`.
-- `locutors` from the Lingua Libre app (`lingua-libre/locutors/models.py`), only if needed. Copy public fields only: `lingua-libre/user_profile/models.py` also holds OAuth tokens (`UserAuth`), which must never leave the app.
+| Field | Source | Notes |
+| --- | --- | --- |
+| `qid` | `value` | Primary key, e.g. `Q150`. `records.language_qid` refers to it without a database constraint: titles can carry QIDs missing from the file (e.g. `Q427614`). |
+| `label` | `label` | English label, always set |
+| `native_label` | `nativeLabel` | Autonym; only 3 so far |
+| `type` | `type` | `spoken` (10,747) or `signed` (248). Indexed. |
+| `iso639_3` | `iso639_3` (Wikidata P220) | Indexed; set for 7,934 |
+| `iso639_1` | `iso639_1` (Wikidata P218) | Set for 172 |
+| `lingualibre_id` | `lingualibreId` | Item of the former Lingua Libre Wikibase, e.g. `Q21`; set for 660 |
+| `commons_category` | backfill | Its Commons category, e.g. `Lingua Libre pronunciation-fra`; `null` when none. Lets the backfill and the checker go from a language to its category. |
+| `speakers` | Wikidata P1098 | Planned: number of speakers |
+| `latitude`, `longitude` | Wikidata P625 | Planned: coordinate location, for maps |
+| `ethnologue_status` | Wikidata P3823 | Planned: Ethnologue language status (item QID) |
+| `records_count`, `recordists_count`, `locutors_count`, `first_uploaded_at`, `last_uploaded_at` | computed | Summary columns refreshed after each import and by the live worker, so language lists and maps need no `GROUP BY` over `records` |
+| `db_source`, `db_source_at`, `db_created_at`, `db_updated_at` | sync | As in `records`; e.g. `db_source` = `npm/@hugolpz/lingualibre@0.5.0` |
 
 ## Pipeline
 
-1. **Backfill** (Node): list the language subcategories, stream their files with `streamCategoryRecordings()`, parse each title with `filenameToProperties()`, write NDJSON.
-2. **Import** (Python): `manage.py import_dump --type files|languages --file …`. Stream the input (`ijson`), apply the upsert rule, `bulk_create` / update in batches of 5,000 inside transactions.
-3. **Live** (`stream_worker`): EventStreams client, filter, upsert rule. Parsing is in Node, so the worker runs in Node, or hands NDJSON to the importer.
+1. **Live** (`stream_worker`): EventStreams client, filter, upsert rule. Parsing is in Node, so the worker runs in Node, or hands NDJSON to the importer.
+2. **Backfill** (Node): list the language subcategories, stream their files with `streamCategoryRecordings()`, parse each title with `filenameToProperties()`, write NDJSON.
+3. **Import** (Python): `manage.py import_dump --type files|languages --file …`. Stream the input (`ijson`), apply the upsert rule, `bulk_create` / update in batches of 5,000 inside transactions.
 4. **Check** (monthly, after the dump): compare `all-titles.gz` with the database, upsert the missing titles, flag the extra rows.
 
 ## API, read-only, `/api/v1/`
 
-- `files/`: paginated list. Filters: `language_qid`; `recordist`, `locutor`, `last_uploader` (exact or regex); `transcription` (exact, icontains, regex); date range.
-- `files/count/`: `{"count": n}` with the same filters, without serializing rows.
-- Upload time series by day, week, month, quarter, year; `date=YYYY[MM[DD]]` returns that period.
-- Rankings and distinct counts: recordists by number of files (e.g. this month); distinct recordists, locutors, transcriptions in a language; locutors of a recordist in a language.
-- Aggregates (totals, distributions, trends) by `language_qid`, `recordist`, `locutor`, like Sparql2Data.
-- CORS for the Vue/D3 front-ends; cache the heavy aggregates.
+Main client: reactive dashboards for insights and activity reports, built later in another repository. Also dictionaries (batch filename lookups) and statistics. Query endpoints cover the classic filters, grouping and counting, and answer JSON in the spirit of the [MediaWiki Action API](https://www.mediawiki.org/wiki/API:Main_page).
+
+### Conventions
+
+- **Verbs**: `GET` and `HEAD`, plus `OPTIONS` for CORS preflight. Any other verb gets `405`. Only the sync (management commands, workers) writes to the database, never the API.
+- **Several values with `|`**, as in MediaWiki: `language=Q150|Q1321`, `prop=title|recordist|first_uploaded_at`.
+- **`limit`**: a positive integer or `max`. Lists default to 50, at most 500 rows per request (titles lookups too); the response says which limit applied.
+- **Continuation**, as in MediaWiki: a response with more results carries `"continue": {"continue": "<opaque token>", ...}`; send it back unchanged for the next page. Keyset pagination on the sort key plus the row id, never `OFFSET`: stable while rows are added, and fast on 2M rows.
+- **Envelope**: every answer has the same shape.
+
+```json
+{
+  "batchcomplete": true,
+  "continue": { "continue": "eyJzIjoiMjAyNi0xMi0xOVQxMDowMDowMFoiLCJpZCI6NDJ9" },
+  "query": { "records": [ { "title": "LL-Q150 (fra)-Yug-bonjour.wav", "language_qid": "Q150", "recordist": "Yug", "first_uploaded_at": "2026-12-19T10:00:00Z" } ] },
+  "warnings": { "main": ["Unrecognized parameter: foo."] },
+  "meta": { "curtimestamp": "2026-12-19T21:00:00Z", "dataupdated": "2026-12-19T20:59:41Z", "limit": 50 }
+}
+```
+
+- **Errors**: `{"error": {"code": "badvalue", "info": "limit must be a positive integer or max", "param": "limit"}}` with a real HTTP status (400, 404, 405, 429, 503). MediaWiki answers errors with HTTP 200; real statuses suit `fetch()`, caches and monitoring better.
+- **Unknown parameters** give a warning, not an error, as in MediaWiki.
+- **Values**: timestamps in ISO 8601 UTC with `Z`; lists are arrays, not objects keyed by id (MediaWiki `formatversion=2` style); field names are the column names; `db_*` columns only with `prop=db`.
+- **Self-description**: `GET /api/v1/` lists the endpoints and their parameters, like `action=help`; an OpenAPI schema at `/api/v1/openapi.json` (drf-spectacular) lets the dashboard generate its client.
+- **Versions**: `/api/v1/`. Breaking changes go to `/api/v2/`; deprecations are announced in `warnings` first.
+
+### Shared filters
+
+The same filters work on every records, count and stats endpoint, so a dashboard keeps one filter state for all its widgets.
+
+| Parameter | Example | Notes |
+| --- | --- | --- |
+| `language` | `Q150\|Q1321` | Language QIDs |
+| `iso639_3` | `fra\|spa` | |
+| `type` | `signed` | Language type, through `languages` |
+| `recordist`, `locutor`, `last_uploader` | `Yug\|Penegal` | Exact by default; `recordistmatch=prefix\|regex` (same for the others) |
+| `transcription` | `bonjour` | `transcriptionmatch=exact` (default), `prefix`, `contains` or `regex`. Regexes are capped in length and run under the query time limit. |
+| `media_type` | `video/webm` | |
+| `from`, `to` | `2026-01-01`, `2026-12-31T23:59:59Z` | On `first_uploaded_at`; `dateon=last` uses `last_uploaded_at` |
+| `period` | `2026`, `202612`, `20261219` | Shorthand for `from`/`to`: a year, a month or a day |
+| `haswarnings` | `1` | Rows with (or, `0`, without) `parse_warnings` |
+
+### Endpoints
+
+| Endpoint | Returns | Dashboard use |
+| --- | --- | --- |
+| `GET /api/v1/records` | Rows with the shared filters; `prop` picks columns; `sort` = `first_uploaded_at`, `-first_uploaded_at` (default), `title`; continuation | Tables, recent uploads feed, drill-down from a chart |
+| `GET /api/v1/records?titles=A\|B\|…` | Up to 500 titles at once, with `File:` or not, spaces or `_`; `normalized` and `missing` lists as in MediaWiki | Dictionaries: 1,000+ lookups/s |
+| `GET /api/v1/records/count` | `{"query": {"count": n}}` with the shared filters, no rows | KPI tiles |
+| `GET /api/v1/stats/timeseries` | `interval=day\|week\|month\|quarter\|year`; `metric=records\|recordists\|locutors\|languages` (several with `\|`); optional `groupby` (one key) with `top=10`, the rest summed in `other`. Buckets are zero-filled. | Activity charts, trends |
+| `GET /api/v1/stats/groups` | `groupby` = one or two of `language`, `recordist`, `locutor`, `last_uploader`, `media_type`, `year`, `month`; counts and distinct counts per group (`metric` as above, plus `transcriptions`); `sort=-records`; `limit`; continuation | Rankings, distributions, breakdown tables |
+| `GET /api/v1/stats/summary` | Totals for the filters: records, languages, recordists, locutors, transcriptions; plus the last 24 h, 7 days and 30 days, and the same span before (for deltas) | KPI header |
+| `GET /api/v1/languages` | The `languages` table with its summary columns; filters `type`, `iso639_3`, `hasrecords=1`; `sort=-records_count` | Language picker, map, language ranking |
+| `GET /api/v1/languages/{qid}` | One language and its summary | Language page |
+| `GET /api/v1/recordists/{name}` | Computed from `records`: counts, languages, locutors, first and last upload | Recordist card |
+| `GET /api/v1/status` | Data freshness: time of the last live event, last backfill and last check (per `db_source`), row counts, live lag | "Updated 2 min ago", health checks |
+
+Examples:
+
+- Top recordists this month: `stats/groups?groupby=recordist&period=202612&sort=-records&limit=20`
+- Distinct recordists, locutors and transcriptions of a language: `stats/summary?language=Q150`
+- Locutors recorded by a recordist in a language: `stats/groups?groupby=locutor&recordist=Yug&language=Q150`
+- Monthly uploads of the 5 busiest languages: `stats/timeseries?interval=month&metric=records&groupby=language&top=5`
+- French recordings containing "chat": `records?language=Q150&transcription=chat&transcriptionmatch=contains`
+
+### Practices for dashboards
+
+- **Speed**: the indexes of the data model; heavy aggregates from summary columns or tables refreshed at import; a time budget per query (MariaDB `max_statement_time`) that answers `503` with `{"error": {"code": "timeout"}}` instead of hanging.
+- **Caching**: `ETag` and `Last-Modified` from the last sync, `304` on conditional requests; `Cache-Control: public, max-age=60` on lists and stats, longer for closed periods (a past month no longer changes); a server-side cache for stats, keyed on the normalized query.
+- **Reactivity**: dashboards poll `status` (or any endpoint) with conditional requests, cheap while nothing changed, and refresh their widgets when `dataupdated` moves. A later option, not in v1: `GET /api/v1/stream`, a server-sent events feed of the rows the live worker upserts.
+- **CORS**: `GET` from any origin; public data, no cookies, no authentication.
+- **Rate limits**: DRF throttling per IP, `429` with `Retry-After`; clients identify themselves with `User-Agent` or `Api-User-Agent`, as Wikimedia asks.
+- **Consistency**: UTC everywhere; stable sorts with the row id as tie-breaker; zero-filled time series so charts keep their axes.
+- **Privacy**: only public Commons data and what filenames say; no speaker profiles (the lingua-libre app owns them).
 
 ## Repository layout (to create)
 
-`docs/` (this file), `data/languages-by-qids.json`, `package.json` (Node steps), `config/` Django project, `records/` app (models, serializers, views, urls, `management/commands/`), `requirements.txt` (pinned), `.env.example` (`DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`), `Dockerfile`, `docker-compose.yml`.
+`docs/` (this file), `package.json` (Node steps; brings `languages-by-qids.json`), `sync/` (Node backfill and live worker writing NDJSON), `config/` Django project, `records/` app (models, serializers, views, urls, `management/commands/`), `requirements.txt` (pinned), `.env.example`, `manage.py`; later `Dockerfile`, `docker-compose.yml`.
 
 ## Commons API reference (enrichment)
 
-Items per request, user / bot. "Bot" means any logged-in account with the `apihighlimits` right. `@hugolpz/lingualibre` is anonymous (500) unless `login()` is called (0.5.0, Node.js only) with a bot password: the sync logs in as a bot account that has `apihighlimits` on Commons, through a read-only bot password (grants: Basic, High-volume) kept in `.env` (`BOT_USERNAME`, `BOT_PASSWORD`) or Toolforge envvars. Reads have no fixed rate quota: send requests in series and back off on HTTP 429 or 503 (`Retry-After`).
+Items per request, user / bot. "Bot" means any logged-in account with the `apihighlimits` right. `@hugolpz/lingualibre` is anonymous (500) unless `login()` is called (0.5.0, Node.js only) with a bot password: the sync logs in as a bot account that has `apihighlimits` on Commons, through a read-only bot password (grants: Basic, High-volume) kept in `.env` as `BOT_USERNAME` / `BOT_PASSWORD` (Toolforge: envvars of the same names). Reads have no fixed rate quota: send requests in series and back off on HTTP 429 or 503 (`Retry-After`).
 
 | Type | apihighlimits (user / bot) | Use | URL |
 | --- | --- | --- | --- |

@@ -1,7 +1,7 @@
 # Secrets and local settings
+config.ini
 .env
 .env.*
-!.env.example
 
 # Python / Django
 __pycache__/

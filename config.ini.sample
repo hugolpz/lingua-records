@@ -1,0 +1,32 @@
+# Settings of lingua-records (Django and the Node sync), read with configparser
+# like the lingua-libre app. Copy to config.ini (gitignored) and fill the empty
+# values. Values are raw: no quotes, and % needs no escaping.
+
+[deployment]
+# production = yes: DEBUG off, STRICT_TRANS_TABLES, ToolsDB credentials from
+# ~/replica.my.cnf when [database] user is empty. At least one must be yes.
+production=no
+localhost=yes
+# Comma-separated host names served by Django
+allowed_hosts=localhost,127.0.0.1
+
+[security]
+# python3 -c "import secrets; print(secrets.token_urlsafe(50))"
+django_secret_key=
+
+[database]
+# Local MariaDB, or ToolsDB on Toolforge (e.g. tools.db.svc.wikimedia.cloud)
+host=localhost
+# Port can be left empty
+port=3306
+name=lingua_records
+user=lingua_records
+password=
+
+[wikimedia_bot]
+# Bot password for the sync (Special:BotPasswords, read-only: grants "Basic rights"
+# and "High-volume (bot) access"). username = Account@BotPasswordName.
+# The environment variables BOT_USERNAME and BOT_PASSWORD override these
+# (Toolforge: toolforge envvars).
+username=
+password=

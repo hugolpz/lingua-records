@@ -24,8 +24,16 @@ Design: [docs/files-database.md](docs/files-database.md). Goal 1 (per-language d
 
 ## API and deployment
 
-- [ ] Scaffold the Django project (`config`, `records`), `requirements.txt`, `.env.example`, Docker Compose.
-- [ ] Models and indexes (data model in the design).
-- [ ] Endpoints: `files/`, `files/count/`, time series, rankings, aggregates.
+- [ ] Scaffold the Django project (`config`, `records`), `requirements.txt`, `.env.example` (all settings in `.env`), settings modelled on `lingua-libre/lingualibre/settings.py` (Django 5.2 LTS or newer). Docker Compose later.
+- [ ] Models and indexes: `records`, `languages` (data model in the design). No `locutors` table: the lingua-libre app handles speaker profiles.
+- [ ] Endpoints, conventions and shared filters of the design's API section: `records` (with `titles` lookups), `records/count`, `stats/timeseries`, `stats/groups`, `stats/summary`, `languages`, `recordists/{name}`, `status`, `/api/v1/` help and OpenAPI.
+- [ ] Dashboard practices: ETag / `Last-Modified`, `Cache-Control`, throttling, query time limit, zero-filled series.
 - [ ] Performance targets: 1,000 filename lookups/s; a 500,000-file time series in seconds.
 - [ ] Toolforge deployment guide (`webservice`, `toolforge jobs` for the worker).
+
+## Local demo
+
+- [x] Local MariaDB: database `lingua_records` (`utf8mb4_unicode_ci`) and password user `lingua_records`, created with `sudo mariadb` and checked (2026-12-19).
+- [ ] Fill `DB_PASSWORD` (and later `BOT_USERNAME` / `BOT_PASSWORD`) in `.env`.
+- [ ] Backfill and import `Lingua Libre pronunciation-ppl` (3,983 files), `-oci` (14,254; the category only, not its 6 dialect subcategories) and `-que` (7,533).
+- [ ] Try the endpoints on that data (browsable API and `curl` examples).
