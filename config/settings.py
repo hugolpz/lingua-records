@@ -137,6 +137,8 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_CLASSES": ["rest_framework.throttling.AnonRateThrottle"],
     "DEFAULT_THROTTLE_RATES": {"anon": "10000/hour"},
     "UNAUTHENTICATED_USER": None,
+    # Errors as {"error": {"code", "info", "param"}} with a real HTTP status
+    "EXCEPTION_HANDLER": "records.api.exception_handler",
 }
 
 SPECTACULAR_SETTINGS = {

@@ -11,3 +11,6 @@ urlpatterns = [
     path("api/v1/docs/", SpectacularSwaggerView.as_view(url_name="openapi"), name="docs"),
     path("api/v1/", include("records.urls")),
 ]
+
+# JSON 404 under /api/
+handler404 = "records.api.not_found"

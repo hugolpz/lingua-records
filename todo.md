@@ -27,8 +27,9 @@ Design: [docs/files-database.md](docs/files-database.md). Goal 1 (per-language d
 
 - [x] Scaffold the Django project (`config`, `records`), `requirements.in` / `requirements.txt` (uv), settings from `config.ini` (`config.ini.sample`) modelled on `lingua-libre/lingualibre/settings.py`: Django 5.2.20 LTS, DRF, django-filter, CORS, drf-spectacular (2026-12-19). Docker Compose later.
 - [x] Models and indexes: `records`, `languages` (data model in the design), with a 191-character prefix index on `transcription` on MariaDB (2026-12-19). No `locutors` table: the lingua-libre app handles speaker profiles.
-- [ ] Endpoints, conventions and shared filters of the design's API section: `records` (with `titles` lookups), `records/count`, `stats/timeseries`, `stats/groups`, `stats/summary`, `languages`, `recordists/{name}`, `status`, `/api/v1/` help and OpenAPI.
-- [ ] Dashboard practices: ETag / `Last-Modified`, `Cache-Control`, throttling, query time limit, zero-filled series.
+- [x] Endpoints, conventions and shared filters of the design's API section: `records` (with `titles` lookups), `records/count`, `stats/timeseries`, `stats/groups`, `stats/summary`, `languages`, `languages/{qid}`, `recordists/{name}`, `status`, `/api/v1/` help, OpenAPI and `/api/v1/docs/` (2026-12-19; 36 API tests).
+- [x] Dashboard practices: ETag (without `curtimestamp`, so `304` while unchanged) / `Last-Modified`, `Cache-Control`, throttling, query time limit (10 s, `503 timeout`), zero-filled series (2026-12-19).
+- [ ] Server-side cache for stats, keyed on the normalized query and `dataupdated`, when 2M rows make aggregates slow.
 - [ ] Performance targets: 1,000 filename lookups/s; a 500,000-file time series in seconds.
 - [ ] Toolforge deployment guide (`webservice`, `toolforge jobs` for the worker).
 
@@ -37,4 +38,4 @@ Design: [docs/files-database.md](docs/files-database.md). Goal 1 (per-language d
 - [x] Local MariaDB: database `lingua_records` (`utf8mb4_unicode_ci`) and password user `lingua_records`, created with `sudo mariadb` and checked (2026-12-19).
 - [x] `config.ini` filled: database and bot credentials (2026-12-19).
 - [x] Backfill and import `Lingua Libre pronunciation-ppl`, `-oci` (the category only, not its 6 dialect subcategories) and `-que`: 25,722 records (ppl 3,978, oci 14,189, que 7,555, of which quh 6 and qxp 2), backfill 74 s anonymously, import 3 s (2026-12-19). One Gascon file (Q35735, a dialect, title without `(iso)`) has no row in `languages`.
-- [ ] Try the endpoints on that data (browsable API and `curl` examples).
+- [x] Try the endpoints on that data: all answer on the demo; paging through 3,978 ppl records takes 8 pages with no duplicates; a daily series split by recordist takes 0.06 s, the full summary 0.1 s (2026-12-19). Examples in README.md.

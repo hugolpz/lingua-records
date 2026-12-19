@@ -180,6 +180,19 @@ Examples:
 - Monthly uploads of the 5 busiest languages: `stats/timeseries?interval=month&metric=records&groupby=language&top=5`
 - French recordings containing "chat": `records?language=Q150&transcription=chat&transcriptionmatch=contains`
 
+### Response shapes (v1, built 2026-12-19)
+
+- Every endpoint and parameter is listed at `/api/v1/docs/` (Swagger UI from the OpenAPI schema); `/api/v1/` gives a short help in JSON. Paths take a trailing slash or not.
+- `records`: `query.records` = rows; with `titles`, also `normalized` (`[{"from", "to"}]`) and `missing` (`[{"title"}]`), and the filters, `sort`, `limit` and `continue` are ignored with a warning.
+- `stats/timeseries`: `query.timeseries` = `{interval, dateon, metrics, buckets: [ISO start of each bucket], series: [{key, label?, <metric>: [one value per bucket]}], groupby?}`. Arrays line up with `buckets`, as charting libraries expect. With `groupby`, the last series is `{"other": true, ...}` (all other values, computed with its own query, so distinct counts stay right). Weeks start on Monday. Buckets run from `from` (or the first data) to `to` (or now); at most 10,000.
+- `stats/groups`: `query.groups` = `[{<key>: value, label?, <metric>: n}]`; `year` gives `2026`, `month` gives `"2026-12"`. Its `continue` token holds an offset (aggregated rows have no stable key) tied to the query: an exception to keyset continuation.
+- `stats/summary`: `query.summary` = totals of every metric, `first_uploaded_at`, `last_uploaded_at`, and `windows` `24h`, `7d`, `30d`, each with records, recordists, locutors, languages and `previous` (the span before); `meta.windowend` is the time the windows end.
+- `recordists/{name}`: totals, `languages_list` (`qid`, `label`, `records`, first and last upload) and `locutors_list` (`locutorlimit`, default 50); takes the shared filters.
+- `status`: `records`, `languages`, `languages_with_records`, `sources` (`db_source`, `records`, `last_read_at`), `last_live_event_at`, `live_lag_seconds`. `Cache-Control: max-age=10`; other endpoints 60.
+- Errors: `badvalue`, `invalidparammix`, `missingparam`, `toomanyvalues`, `toomanybuckets`, `badcontinue` (400); `notfound`, `nosuchlanguage`, `nosuchrecordist` (404); `methodnotallowed` (405); `ratelimited` (429); `timeout` (503, after 10 s of MariaDB `max_statement_time`).
+- `ETag` hashes the answer without `meta.curtimestamp`, so polling gets `304` until the data changes; `Last-Modified` is `meta.dataupdated`, the latest `records.db_updated_at`.
+- Matching on MariaDB: usernames (`recordist`, `locutor`, `last_uploader`) are case-sensitive, transcriptions are not.
+
 ### Practices for dashboards
 
 - **Speed**: the indexes of the data model; heavy aggregates from summary columns or tables refreshed at import; a time budget per query (MariaDB `max_statement_time`) that answers `503` with `{"error": {"code": "timeout"}}` instead of hanging.

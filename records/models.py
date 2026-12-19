@@ -100,6 +100,9 @@ class Record(models.Model):
             models.Index(fields=["language", "first_uploaded_at"], name="records_lang_first_idx"),
             models.Index(fields=["recordist", "first_uploaded_at"], name="records_recordist_first_idx"),
             models.Index(fields=["locutor", "first_uploaded_at"], name="records_locutor_first_idx"),
+            # meta.dataupdated and ETags (MAX), status per source (loose index scan)
+            models.Index(fields=["db_updated_at"], name="records_db_updated_idx"),
+            models.Index(fields=["db_source", "db_source_at"], name="records_db_source_idx"),
         ]
 
     def __str__(self):
