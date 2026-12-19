@@ -108,7 +108,12 @@ Composite indexes: (`language_qid`, `first_uploaded_at`), (`recordist`, `first_u
 
 ## Pipeline
 
-1. **Live** (`stream_worker`): EventStreams client, filter, upsert rule. Parsing is in Node, so the worker runs in Node, or hands NDJSON to the importer.
+1. **Live** (built 2026-12-19): `manage.py live_sync` runs `node sync/live.mjs` and applies the lines it prints.
+   - Node reads EventStreams `recentchange` (Server-Sent Events, reconnecting with `Last-Event-ID`) and keeps the `commonswiki` file log events whose title, or move target, matches `LINGUALIBRE_FILENAME`: `upload/upload`, `upload/overwrite`, `upload/revert`, `delete/restore` → `upsert`; `move/move` → `move` (`row` null when the new title is not a recording); `delete/delete` → `delete`. File info comes from `prop=imageinfo`, 50 titles per request, with a second try 3 s later for files not visible yet; redirects and missing pages are skipped. Rows have the backfill's columns, `db_source` `EventStreams/recentchange`.
+   - Every 5 s Node prints `{"op":"position","event_at","id"}` after flushing what came before. Python then commits and saves the position in `sync_state` (name `live`, with a heartbeat and counts since the start), only forward. A restart resumes one minute before the saved position (upserts are idempotent); positions older than 7 days (EventStreams retention) need a backfill with `--since`.
+   - Moves rename the row in place (same id, first upload date kept; properties re-parsed from the new title); moves out of the pattern and deletions delete the row (Commons stays the source of truth: a restore upserts it again). Language summary columns are refreshed at most once a minute for the languages touched.
+   - `status` shows the position (`last_live_event_at`, `live_lag_seconds`), `live_heartbeat_at`, `live_started_at` and `live_counts`.
+   - Replaying the global stream runs at about 2–7× real time: catching up after hours of downtime takes minutes. Toolforge: `toolforge jobs run live-sync --continuous --command "…/manage.py live_sync"`.
 2. **Backfill** (Node): list the language subcategories, stream their files with `streamCategoryRecordings()`, parse each title with `filenameToProperties()`, write NDJSON.
 3. **Import** (Python): `manage.py import_dump --type files|languages --file …`. Stream the input (`ijson`), apply the upsert rule, `bulk_create` / update in batches of 5,000 inside transactions.
 4. **Check** (monthly, after the dump): compare `all-titles.gz` with the database, upsert the missing titles, flag the extra rows.

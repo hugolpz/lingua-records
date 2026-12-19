@@ -27,6 +27,15 @@ npm run backfill -- --languages ppl,oci,que --output tmp/backfill.ndjson   # --a
 
 `--all` reads every language category; `--since 2026-11-01` only newer files. Re-running both steps updates rows in place.
 
+## Follow Commons live
+
+```bash
+.venv/bin/python manage.py live_sync                         # runs until stopped; resumes where it left off
+.venv/bin/python manage.py live_sync --since 2026-12-19T19:50:00Z --duration 90   # replay a window, then stop
+```
+
+It applies Lingua Libre uploads, moves and deletions from Wikimedia EventStreams. `/api/v1/status` shows its position and heartbeat.
+
 ## Use the API
 
 ```bash

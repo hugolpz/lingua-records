@@ -19,7 +19,8 @@ Design: [docs/files-database.md](docs/files-database.md). Goal 1 (per-language d
 - [x] Deep backfill (Node): `sync/backfill.mjs` (`npm run backfill -- --languages ppl,oci,que`, `--categories`, `--all`, `--since`, `--anonymous`): language subcategories → `streamCategoryRecordings()` → `filenameToProperties()` → NDJSON in `tmp/` (2026-12-19).
 - [x] Import languages: `manage.py import_dump --type languages`, 10,995 rows from the package, upserted (2026-12-19).
 - [x] Import files: `manage.py import_dump --type files --file …ndjson`: checks each row, upserts on the title in batches of 5,000 (keeps `first_uploaded_at`), refreshes the languages' summary columns and `commons_category` (2026-12-19). Titles and names use `utf8mb4_bin`: 111 demo titles differ from another only by case.
-- [ ] Live worker: EventStreams client (uploads, moves, deletions) → upsert rule.
+- [x] Live worker: `manage.py live_sync` + `sync/live.mjs` (EventStreams uploads, overwrites, reverts, restores, moves, deletions → upsert rule), position in `sync_state`, resume after restarts, `status` fields (2026-12-19). Tried on Commons: 3 Tigre uploads replayed from 19:50 UTC, with page ids and dates; 9 live tests.
+- [ ] Run the live worker continuously (locally under systemd or tmux; on Toolforge `toolforge jobs --continuous`), and alert when `live_heartbeat_at` is older than 5 minutes.
 - [ ] Backfill checker: `all-titles.gz` vs the database, monthly.
 - [ ] `first_uploaded_at` for files with several versions (`iilimit=max`).
 

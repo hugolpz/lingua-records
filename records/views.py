@@ -35,7 +35,7 @@ from .api import (
     param,
     to_json,
 )
-from .models import Language, Record
+from .models import Language, Record, SyncState
 
 RECORD_FIELDS = [
     "title", "page_id", "language_qid", "iso639_3", "recordist", "locutor", "transcription",
@@ -486,8 +486,8 @@ class StatusView(ApiView):
             .annotate(records=Count("id"), last=Max("db_source_at"))
             .order_by("db_source")
         )
-        live = [row["last"] for row in sources if row["db_source"].startswith("EventStreams") and row["last"]]
-        last_live = max(live) if live else None
+        live = SyncState.objects.filter(name="live").first()
+        last_live = live.last_event_at if live else None
         status = {
             "records": sum(row["records"] for row in sources),
             "languages": Language.objects.count(),
@@ -496,8 +496,12 @@ class StatusView(ApiView):
                 {"db_source": row["db_source"], "records": row["records"], "last_read_at": iso(row["last"])}
                 for row in sources
             ],
+            # Live worker: stream position (time of the last event read) and health
             "last_live_event_at": iso(last_live),
             "live_lag_seconds": int((now - last_live).total_seconds()) if last_live else None,
+            "live_heartbeat_at": iso(live.heartbeat_at) if live else None,
+            "live_started_at": iso(live.started_at) if live else None,
+            "live_counts": live.counts if live else None,
         }
         return {"status": status}, None, {}
 

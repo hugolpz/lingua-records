@@ -12,51 +12,15 @@
  * BOT_PASSWORD) for 5,000 files per request; without one it runs anonymously (500).
  */
 
-import { createWriteStream, existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { createWriteStream, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import {
-  filenameToProperties,
-  login,
-  logout,
-  streamCategoryRecordings,
-} from '@hugolpz/lingualibre'
+import { login, logout, streamCategoryRecordings } from '@hugolpz/lingualibre'
+import { COMMONS_API, ROOT, USER_AGENT, botCredentials, nowIso, toRow } from './common.mjs'
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const PARENT_CATEGORY = 'Category:Lingua Libre pronunciation by language'
-const COMMONS_API = 'https://commons.wikimedia.org/w/api.php'
-const USER_AGENT = 'lingua-records/0.1 (https://github.com/hugolpz/lingua-records)'
 const DB_SOURCE = 'API/streamCategoryRecordings'
-
-/** Reads an INI file as { section: { key: value } }, like Python's RawConfigParser. */
-export function readIni(path) {
-  const config = {}
-  let section = null
-  for (const raw of readFileSync(path, 'utf8').split(/\r?\n/)) {
-    const line = raw.trim()
-    if (!line || line.startsWith('#') || line.startsWith(';')) continue
-    const header = line.match(/^\[(.+)\]$/)
-    if (header) {
-      section = header[1].trim()
-      config[section] ??= {}
-    } else if (section) {
-      const eq = line.search(/[=:]/)
-      if (eq > 0) config[section][line.slice(0, eq).trim().toLowerCase()] = line.slice(eq + 1).trim()
-    }
-  }
-  return config
-}
-
-/** Bot credentials: environment variables first, then config.ini [wikimedia_bot]. */
-function botCredentials() {
-  const file = join(ROOT, 'config.ini')
-  const bot = existsSync(file) ? readIni(file).wikimedia_bot ?? {} : {}
-  return {
-    username: process.env.BOT_USERNAME || bot.username || '',
-    password: process.env.BOT_PASSWORD || bot.password || '',
-  }
-}
 
 /** Names of the subcategories of a category, without `Category:`. */
 async function listSubcategories(category) {
@@ -81,34 +45,6 @@ async function listSubcategories(category) {
     next = data.continue ?? null
   }
   return names
-}
-
-/** One NDJSON row, with the column names of the `records` table. */
-export function toRow(file, category, readAt) {
-  const title = file.title.replace(/^File:/, '')
-  const properties = filenameToProperties(title, file.user ?? undefined)
-  if (!properties) return null
-  return {
-    title,
-    page_id: file.pageid,
-    language_qid: properties.P407,
-    iso639_3: properties.iso639_3,
-    recordist: properties.P10893,
-    locutor: properties.P10894,
-    transcription: properties.P9533,
-    qualifier: properties.qualifier,
-    media_type: properties.P1163,
-    parse_warnings: properties.warnings,
-    last_uploader: file.user,
-    // imageinfo gives the latest version only: first = last until the file history is read
-    first_uploaded_at: file.timestamp,
-    last_uploaded_at: file.timestamp,
-    url: file.url,
-    size: file.size,
-    commons_category: category,
-    db_source: DB_SOURCE,
-    db_source_at: readAt,
-  }
 }
 
 async function main() {
@@ -171,7 +107,7 @@ async function main() {
           continue
         }
         seen.add(file.title)
-        const row = toRow(file, category, new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'))
+        const row = toRow(file, category, nowIso(), DB_SOURCE)
         if (!row) {
           counts.unparsed++
           continue

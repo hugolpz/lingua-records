@@ -107,3 +107,20 @@ class Record(models.Model):
 
     def __str__(self):
         return self.title
+
+
+class SyncState(models.Model):
+    """Position and health of a sync worker (the live worker: name `live`)."""
+
+    name = models.CharField(max_length=32, primary_key=True)
+    last_event_at = models.DateTimeField(null=True, blank=True, help_text="Time of the last event applied")
+    last_event_id = models.TextField(blank=True, default="", help_text="EventStreams Last-Event-ID")
+    heartbeat_at = models.DateTimeField(null=True, blank=True, help_text="Last time the worker saved its position")
+    started_at = models.DateTimeField(null=True, blank=True)
+    counts = models.JSONField(default=dict, blank=True, help_text="Operations applied since started_at")
+
+    class Meta:
+        db_table = "sync_state"
+
+    def __str__(self):
+        return f"{self.name} at {self.last_event_at}"

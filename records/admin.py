@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Language, Record
+from .models import Language, Record, SyncState
 
 
 @admin.register(Language)
@@ -16,3 +16,9 @@ class RecordAdmin(admin.ModelAdmin):
     list_filter = ("media_type",)
     search_fields = ("title", "recordist", "locutor")
     raw_id_fields = ("language",)
+
+
+@admin.register(SyncState)
+class SyncStateAdmin(admin.ModelAdmin):
+    list_display = ("name", "last_event_at", "heartbeat_at", "started_at", "counts")
+

@@ -16,6 +16,7 @@
     "@hugolpz/lingualibre": "^0.5.0"
   },
   "scripts": {
-    "backfill": "node sync/backfill.mjs"
+    "backfill": "node sync/backfill.mjs",
+    "live": "node sync/live.mjs"
   }
 }
