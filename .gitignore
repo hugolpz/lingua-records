@@ -1,0 +1,30 @@
+# Secrets and local settings
+.env
+.env.*
+!.env.example
+
+# Python / Django
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.sqlite3
+staticfiles/
+media/
+
+# Node
+node_modules/
+npm-debug.log*
+
+# Sync outputs and dumps
+*.ndjson
+*.ndjson.gz
+dumps/
+tmp/
+logs/
+*.log
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store

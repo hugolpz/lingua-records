@@ -1,6 +1,6 @@
 # Goal 2: Lingua Libre files database and API
 
-Design. Tasks: [TODO.md § Goal 2](https://github.com/hugolpz/lingua-libre-datasets/blob/main/TODO.md#goal-2-files-database-and-api) and project overview ([README.md](https://github.com/hugolpz/lingua-libre-datasets/blob/main/README.md)) in hugolpz/lingua-libre-datasets.
+Design. Tasks: [todo.md](../todo.md). Project overview: [README.md](https://github.com/hugolpz/lingua-libre-datasets/blob/main/README.md) in hugolpz/lingua-libre-datasets.
 
 A fast, read-only copy of the metadata of every Lingua Libre recording on Commons, with a public REST API for dashboards, statistics and dictionaries.
 
@@ -14,10 +14,10 @@ Merged on 2026-12-18 from the former TODO.md, todo2.md and init.md. Moved from h
 ## Decided
 
 - **Source of truth: Commons, read through the API.** Slow but versatile: it runs on any server, even a small VPS without the Toolforge replicas.
-  - Files and their info come from `@hugolpz/lingualibre` `streamCategoryRecordings()` over the subcategories of [`Category:Lingua Libre pronunciation by language`](https://commons.wikimedia.org/wiki/Category:Lingua_Libre_pronunciation_by_language) (419 language categories on 2026-12-19). It gives the current title, page id, uploader, date, URL and size of each file's latest version, about 4,000 requests for 2M files (500 per request).
+  - Files and their info come from `@hugolpz/lingualibre` `streamCategoryRecordings()` over the subcategories of [`Category:Lingua Libre pronunciation by language`](https://commons.wikimedia.org/wiki/Category:Lingua_Libre_pronunciation_by_language) (419 language categories on 2026-12-19). It gives the current title, page id, uploader, date, URL and size of each file's latest version: about 4,000 requests for 2M files anonymously (500 per request), about 400 logged in as a bot (5,000 per request, `login()` from 0.5.0).
   - The subcategories are listed first (`list=categorymembers&cmtype=subcat`): `streamCategoryRecordings()` takes category names, it does not walk subcategories.
   - `imageinfo` describes the latest version only: `first_uploaded_at` needs the file history (`iilimit=max`) where a file has several versions.
-- **Filename parsing**: npm [`@hugolpz/lingualibre`](https://www.npmjs.com/package/@hugolpz/lingualibre) ≥ 0.4.0 (source [hugolpz/lingualibre-records](https://github.com/hugolpz/lingualibre-records)), `filenameToProperties`. Single source of truth, also used by lingua-libre/front-end and lingualibre.org. Works on titles without the uploader; problems come back in `warnings`, stored in `parse_warnings`. The backend is Python, so the Node steps (e.g. in `LingualibreDownloadToolJS/`) write NDJSON for the importer.
+- **Filename parsing**: npm [`@hugolpz/lingualibre`](https://www.npmjs.com/package/@hugolpz/lingualibre) ≥ 0.4.0 (source [hugolpz/lingualibre-records](https://github.com/hugolpz/lingualibre-records)), `filenameToProperties`. Single source of truth, also used by lingua-libre/front-end and lingualibre.org. Works on titles without the uploader; problems come back in `warnings`, stored in `parse_warnings`. The backend is Python, so the Node steps live in this repo (`package.json`, `@hugolpz/lingualibre` ^0.4.0) and write NDJSON for the importer.
 - **Schema: one flat `records` table**, plus a `languages` table joined on `language_qid`. Every field of a row comes from one filename and one file, and recordists and locutors have no other attributes here, so normalized `Locutor` / `Recordist` tables would add joins and make upserts harder for little gain. Indexes on `language_qid`, `recordist`, `locutor` and the dates serve the `GROUP BY` / `COUNT(DISTINCT)` queries; benchmark them on 2M rows in MariaDB, and add summary tables refreshed at import only if they are too slow.
 - **Live updates: EventStreams `recentchange`**, filtered on `wiki == 'commonswiki'` and the title (`LINGUALIBRE_FILENAME`, `^File:LL-Q\d+.*\.(wav|ogg|webm)$`). It works whatever OAuth consumer or tool uploaded the file, unlike filtering on the Lingua Libre consumers 14580, 14996, 15019. Uploads come as log events (`log_type: upload`); moves and deletions (`move`, `delete`) also matter, as they rename or remove rows.
 - **Titles from dumps, as a checker**: `commonswiki-YYYYMMDD-all-titles.gz` (~1.7 GB, monthly), fetched with `CommonsDownloadTool/helpers/titles_fetcher.py -n 6 -x LL-Q`.
@@ -87,7 +87,7 @@ Composite indexes: (`language_qid`, `first_uploaded_at`), (`recordist`, `first_u
 
 Other tables:
 
-- `languages` from [`data/languages-by-qids.json`](https://github.com/hugolpz/lingua-libre-datasets/blob/main/data/languages-by-qids.json) (hugolpz/lingua-libre-datasets): QID, labels, ISO codes, signed, population, coordinates.
+- `languages` from [`data/languages-by-qids.json`](../data/languages-by-qids.json), copied from hugolpz/lingua-libre-datasets on 2026-12-19 (the two copies can drift): 10,995 languages, each with QID (`value`), English `label`, `type` (`spoken` or `signed`), and when known `iso639_3` (7,934), `iso639_1` (172), `lingualibreId` (660), `nativeLabel` (3). Population and coordinates are not in it yet. The same file ships in `@hugolpz/lingualibre` ≥ 0.5.0 as `@hugolpz/lingualibre/data/languages-by-qids.json`.
 - `locutors` from the Lingua Libre app (`lingua-libre/locutors/models.py`), only if needed. Copy public fields only: `lingua-libre/user_profile/models.py` also holds OAuth tokens (`UserAuth`), which must never leave the app.
 
 ## Pipeline
@@ -108,11 +108,11 @@ Other tables:
 
 ## Repository layout (to create)
 
-`docs/` (this file), `config/` Django project, `records/` app (models, serializers, views, urls, `management/commands/`), `requirements.txt` (pinned), `.env.example` (`DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`), `Dockerfile`, `docker-compose.yml`.
+`docs/` (this file), `data/languages-by-qids.json`, `package.json` (Node steps), `config/` Django project, `records/` app (models, serializers, views, urls, `management/commands/`), `requirements.txt` (pinned), `.env.example` (`DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`), `Dockerfile`, `docker-compose.yml`.
 
 ## Commons API reference (enrichment)
 
-Items per request, user / bot. "Bot" means any logged-in account with the `apihighlimits` right. `@hugolpz/lingualibre` never logs in, so it is capped at the user limit (`API_MAX_LIMIT = 500`). Reads have no fixed rate quota: send requests in series and back off on HTTP 429 or 503 (`Retry-After`).
+Items per request, user / bot. "Bot" means any logged-in account with the `apihighlimits` right. `@hugolpz/lingualibre` is anonymous (500) unless `login()` is called (0.5.0, Node.js only) with a bot password: the sync logs in as a bot account that has `apihighlimits` on Commons, through a read-only bot password (grants: Basic, High-volume) kept in `.env` (`BOT_USERNAME`, `BOT_PASSWORD`) or Toolforge envvars. Reads have no fixed rate quota: send requests in series and back off on HTTP 429 or 503 (`Retry-After`).
 
 | Type | apihighlimits (user / bot) | Use | URL |
 | --- | --- | --- | --- |
