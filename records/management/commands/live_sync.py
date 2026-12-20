@@ -1,5 +1,5 @@
 """
-manage.py live_sync [--since 2026-12-19T20:00:00Z] [--duration 600] [--input ops.ndjson]
+manage.py live_sync [--since 2026-12-19T20:00:00Z] [--duration 600] [--input ops.ndjson] [--log tmp/live.log]
 
 Live worker (docs/files-database.md, Sync): runs `node sync/live.mjs`, which streams
 the Lingua Libre uploads, moves and deletions of Commons from EventStreams, and applies
@@ -42,8 +42,10 @@ class Command(BaseCommand):
         parser.add_argument("--duration", type=float, help="Stop after this many seconds (default: run forever)")
         parser.add_argument("--input", type=Path, help="Read operations from this NDJSON file (- for stdin) instead of Node")
         parser.add_argument("--node", default=shutil.which("node") or "node", help="Node.js executable")
+        parser.add_argument("--log", type=Path, help="Append one line per change: time, operation, filename (tab-separated)")
 
-    def handle(self, *args, since, duration, input, node, **options):
+    def handle(self, *args, since, duration, input, node, log, **options):
+        self.log_file = open(log, "a", encoding="utf-8", buffering=1) if log else None
         self.state, _ = SyncState.objects.get_or_create(name=STATE_NAME)
         self.state.started_at = timezone.now()
         self.state.counts = {"upsert": 0, "move": 0, "delete": 0, "skipped": 0}
@@ -107,6 +109,7 @@ class Command(BaseCommand):
             if kind == "upsert":
                 if self.batch.add(op.get("row") or {}):
                     self.count("upsert")
+                    self.log("upsert", (op.get("row") or {}).get("title"))
                 else:
                     self.count("skipped")
                     self.stderr.write(f"Skipped: {self.batch.examples[-1] if self.batch.examples else line[:200]}")
@@ -115,6 +118,7 @@ class Command(BaseCommand):
                 try:
                     self.touched |= move_record(op["from"], op.get("row"), timezone.now())
                     self.count("move")
+                    self.log("move", f"{op['from']} → {op.get('to')}" + ("" if op.get("row") else " (no longer a recording: deleted)"))
                 except (ValueError, KeyError, TypeError) as error:
                     self.count("skipped")
                     self.stderr.write(f"Skipped move {op.get('from')} → {op.get('to')}: {error}")
@@ -122,11 +126,16 @@ class Command(BaseCommand):
                 self.commit()
                 self.touched |= delete_record(op["title"])
                 self.count("delete")
+                self.log("delete", op["title"])
             elif kind == "position":
                 self.commit()
                 self.save_position(op)
             if self.expired():
                 break
+
+    def log(self, kind, title):
+        if self.log_file:
+            self.log_file.write(f"{timezone.now().strftime('%Y-%m-%dT%H:%M:%SZ')}\t{kind}\t{title}\n")
 
     def count(self, kind):
         self.state.counts[kind] = self.state.counts.get(kind, 0) + 1

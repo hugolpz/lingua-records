@@ -105,3 +105,14 @@ class LiveSyncTests(TestCase):
         state = SyncState.objects.get(name="live")
         self.assertEqual((state.last_event_at.minute, state.last_event_id), (0, "a"))
 
+    def test_log_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ops, log = Path(tmp) / "ops.ndjson", Path(tmp) / "live.log"
+            ops.write_text(json.dumps({"op": "upsert", "row": row("LL-Q150 (fra)-Alice-chat.wav")}) + "\n"
+                           + json.dumps({"op": "delete", "title": "LL-Q150 (fra)-Alice-chat.wav"}) + "\n", encoding="utf-8")
+            call_command("live_sync", "--input", str(ops), "--log", str(log), stdout=StringIO())
+            lines = [line.split("\t") for line in log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([line[1:] for line in lines],
+                         [["upsert", "LL-Q150 (fra)-Alice-chat.wav"], ["delete", "LL-Q150 (fra)-Alice-chat.wav"]])
+        self.assertRegex(lines[0][0], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+

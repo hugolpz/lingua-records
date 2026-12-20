@@ -30,7 +30,7 @@ npm run backfill -- --languages ppl,oci,que --output tmp/backfill.ndjson   # --a
 ## Follow Commons live
 
 ```bash
-.venv/bin/python manage.py live_sync                         # runs until stopped; resumes where it left off
+.venv/bin/python manage.py live_sync --log tmp/live.log      # runs until stopped; resumes where it left off; one line per change
 .venv/bin/python manage.py live_sync --since 2026-12-19T19:50:00Z --duration 90   # replay a window, then stop
 ```
 
