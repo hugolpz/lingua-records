@@ -7,12 +7,19 @@
  *   node sync/backfill.mjs --languages ppl,oci,que
  *   node sync/backfill.mjs --categories "Lingua Libre pronunciation-fra" --since 2026-11-01
  *   node sync/backfill.mjs --all                    # every language subcategory
+ *   node sync/backfill.mjs --all --resume --output tmp/backfill.ndjson   # after a failure
+ *
+ * A category that fails (network error, HTTP 5xx) is read again from its start, up to
+ * 5 times; titles already written are skipped. With --resume, the titles of the output
+ * file are skipped, the categories it already has are not read again (except the last
+ * one, which may be partial), and new rows are appended.
  *
  * Logs in with the bot password of config.ini [wikimedia_bot] (or BOT_USERNAME /
  * BOT_PASSWORD) for 5,000 files per request; without one it runs anonymously (500).
  */
 
-import { createWriteStream, mkdirSync } from 'node:fs'
+import { createReadStream, createWriteStream, existsSync, mkdirSync } from 'node:fs'
+import { createInterface } from 'node:readline'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -21,6 +28,28 @@ import { COMMONS_API, ROOT, USER_AGENT, botCredentials, nowIso, toRow } from './
 
 const PARENT_CATEGORY = 'Category:Lingua Libre pronunciation by language'
 const DB_SOURCE = 'API/streamCategoryRecordings'
+const CATEGORY_ATTEMPTS = 5
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** Titles and categories already in an output file, for --resume. */
+async function readOutput(path) {
+  const titles = new Set()
+  const categories = []
+  const lines = createInterface({ input: createReadStream(path, { encoding: 'utf8' }), crlfDelay: Infinity })
+  for await (const line of lines) {
+    if (!line.trim()) continue
+    let row
+    try {
+      row = JSON.parse(line)
+    } catch {
+      continue // a line cut by the failure
+    }
+    titles.add(`File:${row.title}`)
+    if (row.commons_category && categories.at(-1) !== row.commons_category) categories.push(row.commons_category)
+  }
+  return { titles, categories }
+}
 
 /** Names of the subcategories of a category, without `Category:`. */
 async function listSubcategories(category) {
@@ -57,6 +86,7 @@ async function main() {
       total: { type: 'string' },
       output: { type: 'string' },
       anonymous: { type: 'boolean', default: false },
+      resume: { type: 'boolean', default: false },
     },
   })
 
@@ -89,33 +119,53 @@ async function main() {
     console.error('Anonymous: 500 files per request (no bot credentials, or --anonymous)')
   }
 
-  const out = createWriteStream(output, { encoding: 'utf8' })
-  const seen = new Set()
-  const counts = { written: 0, duplicates: 0, unparsed: 0, warnings: {} }
+  let seen = new Set()
+  let done = new Set()
+  if (values.resume && existsSync(output)) {
+    const previous = await readOutput(output)
+    seen = previous.titles
+    done = new Set(previous.categories.slice(0, -1)) // the last one may be partial
+    console.error(`Resuming: ${seen.size} titles and ${done.size} complete categories in ${output}`)
+  }
+  const out = createWriteStream(output, { encoding: 'utf8', flags: values.resume ? 'a' : 'w' })
+  const counts = { written: 0, duplicates: 0, unparsed: 0, resumed: 0, warnings: {} }
   const started = Date.now()
   try {
     for (const category of categories) {
+      if (done.has(category)) continue
       let inCategory = 0
-      const stream = streamCategoryRecordings({
-        categories: category,
-        total: values.total ? Number(values.total) : 'all',
-        ...(values.since ? { since: values.since } : {}),
-      })
-      for await (const file of stream) {
-        if (seen.has(file.title)) {
-          counts.duplicates++
-          continue
+      const mine = new Set() // titles of this category, to tell a retry from a duplicate
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const stream = streamCategoryRecordings({
+            categories: category,
+            total: values.total ? Number(values.total) : 'all',
+            ...(values.since ? { since: values.since } : {}),
+          })
+          for await (const file of stream) {
+            if (seen.has(file.title)) {
+              if (!mine.has(file.title)) counts[values.resume && attempt === 1 ? 'resumed' : 'duplicates']++
+              continue
+            }
+            seen.add(file.title)
+            mine.add(file.title)
+            const row = toRow(file, category, nowIso(), DB_SOURCE)
+            if (!row) {
+              counts.unparsed++
+              continue
+            }
+            for (const warning of row.parse_warnings) counts.warnings[warning] = (counts.warnings[warning] ?? 0) + 1
+            if (!out.write(JSON.stringify(row) + '\n')) await new Promise((resolve) => out.once('drain', resolve))
+            counts.written++
+            if (++inCategory % 5000 === 0) console.error(`  ${category}: ${inCategory}…`)
+          }
+          break
+        } catch (error) {
+          if (attempt >= CATEGORY_ATTEMPTS) throw new Error(`${category}: ${error.message} (${attempt} attempts)`)
+          const wait = 15 * attempt
+          console.error(`  ${category}: ${error.message}; reading it again in ${wait} s (attempt ${attempt + 1})`)
+          await sleep(wait * 1000)
         }
-        seen.add(file.title)
-        const row = toRow(file, category, nowIso(), DB_SOURCE)
-        if (!row) {
-          counts.unparsed++
-          continue
-        }
-        for (const warning of row.parse_warnings) counts.warnings[warning] = (counts.warnings[warning] ?? 0) + 1
-        if (!out.write(JSON.stringify(row) + '\n')) await new Promise((resolve) => out.once('drain', resolve))
-        counts.written++
-        if (++inCategory % 5000 === 0) console.error(`  ${category}: ${inCategory}…`)
       }
       console.error(`${category}: ${inCategory} recordings`)
     }
@@ -126,7 +176,9 @@ async function main() {
 
   const seconds = ((Date.now() - started) / 1000).toFixed(1)
   console.error(`Wrote ${counts.written} rows to ${output} in ${seconds} s`)
-  console.error(`Skipped: ${counts.duplicates} in several categories, ${counts.unparsed} not parsed`)
+  console.error(
+    `Skipped: ${counts.duplicates} in several categories, ${counts.unparsed} not parsed, ${counts.resumed} already in the file`,
+  )
   console.error(`Parse warnings: ${JSON.stringify(counts.warnings)}`)
   console.log(output)
 }
