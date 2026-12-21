@@ -11,6 +11,7 @@ from django.db import connection, transaction
 from django.utils.dateparse import parse_datetime
 
 from .models import Record
+from .monthly import key_of
 
 BATCH_SIZE = 5000
 
@@ -94,6 +95,7 @@ class Batch:
         self.skipped = Counter()
         self.examples = []
         self.qids = set()
+        self.keys = set()  # (language, month) pairs of records_monthly to refresh
         self.categories = defaultdict(Counter)  # qid → {category: count}
 
     def add(self, row, where=""):
@@ -107,6 +109,7 @@ class Batch:
             return False
         self.records.append(record)
         self.qids.add(record.language_id)
+        self.keys.add(key_of(record))
         # A language's own category only (the -que category also holds quh, qxp…)
         category = row.get("commons_category") or ""
         if record.iso639_3 and category.endswith(f"-{record.iso639_3}"):
@@ -130,23 +133,25 @@ def move_record(old_title, row, now):
     """
     A file moved from `old_title`. With `row` (the new title is a recording), the row is
     renamed in place and keeps its id and first upload date; without, it is deleted.
-    Returns the QIDs whose summaries change.
+    Returns the (language, month) pairs whose summaries change.
     """
     old = Record.objects.filter(title=old_title).first()
     if row is None:
         if old is None:
             return set()
         old.delete()
-        return {old.language_id}
+        return {key_of(old)}
     record = to_record(row, now)
-    touched = {record.language_id}
+    touched = set()
     with transaction.atomic():
         if old is not None:
-            touched.add(old.language_id)
+            touched.add(key_of(old))
             if old.first_uploaded_at and (
                 record.first_uploaded_at is None or old.first_uploaded_at < record.first_uploaded_at
             ):
                 record.first_uploaded_at = old.first_uploaded_at
+        touched.add(key_of(record))
+        if old is not None:
             if not Record.objects.filter(title=record.title).exists():
                 record.id = old.id
                 record.db_created_at = old.db_created_at
@@ -159,8 +164,8 @@ def move_record(old_title, row, now):
 
 
 def delete_record(title):
-    """Deletes the row of a deleted file; returns the QIDs whose summaries change."""
+    """Deletes the row of a deleted file; returns the (language, month) pairs whose summaries change."""
     title = title.removeprefix("File:").replace("_", " ").strip()
-    qids = set(Record.objects.filter(title=title).values_list("language_id", flat=True))
+    keys = {key_of(record) for record in Record.objects.filter(title=title).only("language", "first_uploaded_at")}
     Record.objects.filter(title=title).delete()
-    return qids
+    return keys

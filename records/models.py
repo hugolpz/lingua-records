@@ -109,6 +109,40 @@ class Record(models.Model):
         return self.title
 
 
+class RecordMonth(models.Model):
+    """
+    Summary of `records`: files per (language, month of first upload, recordist). About
+    7,500 rows for 1.7M records, so monthly charts of any language selection read a few
+    thousand rows instead of every file. Rebuilt after imports, refreshed by the live
+    worker for the (language, month) pairs it touches (records/monthly.py).
+    """
+
+    language = models.ForeignKey(
+        Language,
+        on_delete=models.DO_NOTHING,
+        db_constraint=False,  # as records.language_qid
+        db_column="language_qid",
+        db_index=False,  # covered by the unique (language_qid, month, recordist)
+        related_name="months",
+    )
+    month = models.DateTimeField(help_text="First instant of the month (UTC) of first_uploaded_at")
+    recordist = models.CharField(max_length=255, help_text="utf8mb4_bin on MariaDB, as records.recordist")
+    records = models.PositiveIntegerField(help_text="Files of this recordist in this language and month")
+
+    class Meta:
+        db_table = "records_monthly"
+        constraints = [
+            models.UniqueConstraint(fields=["language", "month", "recordist"], name="records_monthly_key"),
+        ]
+        indexes = [
+            models.Index(fields=["recordist", "month"], name="records_monthly_recordist_idx"),
+            models.Index(fields=["month"], name="records_monthly_month_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.language_id} {self.month:%Y-%m} {self.recordist}: {self.records}"
+
+
 class SyncState(models.Model):
     """Position and health of a sync worker (the live worker: name `live`)."""
 

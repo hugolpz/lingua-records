@@ -18,6 +18,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from records.models import Language
+from records.monthly import rebuild_monthly
 from records.summaries import refresh_language_summaries
 from records.sync import BATCH_SIZE, Batch, upsert_target
 
@@ -109,9 +110,13 @@ class Command(BaseCommand):
                     self.stdout.write(f"  {batch.written} rows…")
         batch.flush()
         missing = refresh_language_summaries(batch.qids, batch.main_categories())
+        months = rebuild_monthly()
 
         self.stdout.write(
-            self.style.SUCCESS(f"{batch.written} records upserted from {path.name}, {len(batch.qids)} languages")
+            self.style.SUCCESS(
+                f"{batch.written} records upserted from {path.name}, {len(batch.qids)} languages; "
+                f"records_monthly rebuilt: {months} rows"
+            )
         )
         if batch.skipped:
             self.stdout.write(self.style.WARNING(f"Skipped {sum(batch.skipped.values())} rows: {dict(batch.skipped)}"))

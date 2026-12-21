@@ -6,6 +6,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from records.models import Language, Record
+from records.monthly import rebuild_monthly
 
 UTC = dt_timezone.utc
 
@@ -35,6 +36,7 @@ class ApiTestCase(TestCase):
                 first_uploaded_at=at(date), last_uploaded_at=at(date),
                 parse_warnings=["uploader-mismatch"] if locutor == "Bea" else [],
             )
+        rebuild_monthly()  # monthly time series read records_monthly
 
     def get(self, path, status=200, **headers):
         response = self.client.get(f"/api/v1/{path}", HTTP_ACCEPT="application/json", **headers)

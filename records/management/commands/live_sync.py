@@ -25,13 +25,14 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from records.models import SyncState
+from records.monthly import refresh_monthly
 from records.summaries import refresh_language_summaries
 from records.sync import Batch, delete_record, move_record
 
 STATE_NAME = "live"
 REPLAY_MARGIN = timedelta(minutes=1)  # resume a little before the saved position
 MAX_REPLAY = timedelta(days=7)  # EventStreams retention
-SUMMARY_INTERVAL = 60  # seconds between refreshes of the languages' summary columns
+SUMMARY_INTERVAL = 60  # seconds between refreshes of the languages' summary columns and records_monthly
 
 
 class Command(BaseCommand):
@@ -51,7 +52,7 @@ class Command(BaseCommand):
         self.state.counts = {"upsert": 0, "move": 0, "delete": 0, "skipped": 0}
         self.state.save()
         self.deadline = time.monotonic() + duration if duration else None
-        self.touched = set()
+        self.touched = set()  # (language, month) pairs: language summaries and records_monthly
         self.last_summary = time.monotonic()
 
         if input:
@@ -143,8 +144,8 @@ class Command(BaseCommand):
     def commit(self):
         """Upserts the buffered rows."""
         self.batch.flush()
-        self.touched |= self.batch.qids
-        self.batch.qids = set()
+        self.touched |= self.batch.keys
+        self.batch.keys = set()
 
     def save_position(self, op):
         moment = parse_datetime(op.get("event_at") or "")
@@ -158,7 +159,8 @@ class Command(BaseCommand):
             self.refresh_summaries()
 
     def refresh_summaries(self):
-        refresh_language_summaries(self.touched)
+        refresh_language_summaries({qid for qid, _ in self.touched})
+        refresh_monthly(self.touched)
         self.touched = set()
         self.last_summary = time.monotonic()
 

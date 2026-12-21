@@ -6,7 +6,7 @@ dashboards, dictionaries and statistics (docs/files-database.md, API).
 import hashlib
 from datetime import timedelta
 
-from django.db.models import Count, Max, Min, Q
+from django.db.models import Count, Max, Min, Q, Sum
 from django.db.models.functions import TruncDay, TruncMonth, TruncQuarter, TruncWeek, TruncYear
 from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
@@ -35,7 +35,8 @@ from .api import (
     param,
     to_json,
 )
-from .models import Language, Record, SyncState
+from .models import Language, Record, RecordMonth, SyncState
+from .monthly import month_of
 
 RECORD_FIELDS = [
     "title", "page_id", "language_qid", "iso639_3", "recordist", "locutor", "transcription",
@@ -61,6 +62,45 @@ GROUP_KEYS = {
 }
 INTERVALS = {"day": TruncDay, "week": TruncWeek, "month": TruncMonth, "quarter": TruncQuarter, "year": TruncYear}
 MAX_BUCKETS = 10000
+
+# records_monthly (records/monthly.py) answers time series by month, quarter or year of first
+# upload, for these metrics and filters only: the other filters need columns of records.
+MONTHLY_INTERVALS = {"month", "quarter", "year"}
+MONTHLY_METRICS = {
+    "records": lambda **kw: Sum("records", **kw),
+    "recordists": lambda **kw: Count("recordist", distinct=True, **kw),
+    "languages": lambda **kw: Count("language", distinct=True, **kw),
+}
+MONTHLY_GROUP_KEYS = {"language", "recordist"}
+MONTHLY_FILTERS = {"language", "type", "recordist", "recordistmatch", "from", "to", "period", "dateon"}
+OTHER_FILTERS = [name for name in FILTER_PARAMS if name not in MONTHLY_FILTERS]
+
+
+def monthly_queryset(params, interval, metrics, groupby):
+    """A RecordMonth queryset for this time series, or None when only `records` can answer it."""
+    if interval not in MONTHLY_INTERVALS or not set(metrics) <= MONTHLY_METRICS.keys():
+        return None
+    if groupby is not None and groupby not in MONTHLY_GROUP_KEYS:
+        return None
+    if date_field(params) != "first_uploaded_at":
+        return None
+    if any(params.given(name) for name in OTHER_FILTERS) or params.get("recordistmatch", "exact") != "exact":
+        return None
+    start, end = date_range(params)
+    if any(moment is not None and moment != month_of(moment) for moment in (start, end)):
+        return None  # a range that cuts a month
+    queryset = RecordMonth.objects.all()
+    if languages := params.multi("language"):
+        queryset = queryset.filter(language_id__in=languages)
+    if types := params.choices("type", Language.Type.values):
+        queryset = queryset.filter(language__type__in=types)
+    if recordists := [value.replace("_", " ") for value in params.multi("recordist")]:
+        queryset = queryset.filter(recordist__in=recordists)
+    if start:
+        queryset = queryset.filter(month__gte=start)
+    if end:
+        queryset = queryset.filter(month__lt=end)
+    return queryset
 
 
 def schema(summary, parameters=(), filters=True, paged=False, **kwargs):
@@ -306,11 +346,15 @@ class TimeseriesView(ApiView):
         if groupby is not None and groupby not in GROUP_KEYS:
             raise ApiError("badvalue", f"groupby must be one of: {', '.join(GROUP_KEYS)}", "groupby")
         top = params.integer("top", 10, 1, 50)
-        queryset = filter_records(Record.objects.all(), params)
-        field = date_field(params)
+        queryset = filter_records(Record.objects.all(), params)  # also checks the filters
+        dateon = date_field(params)
         start, end = date_range(params)
+        field, functions, table = dateon, METRICS, "records"
+        monthly = monthly_queryset(params, interval, metrics, groupby)
+        if monthly is not None:  # thousands of rows instead of every file
+            queryset, field, functions, table = monthly, "month", MONTHLY_METRICS, "records_monthly"
         queryset = queryset.exclude(**{f"{field}__isnull": True}).annotate(bucket=INTERVALS[interval](field, tzinfo=UTC))
-        aggregates = {metric: METRICS[metric]() for metric in metrics}
+        aggregates = {metric: functions[metric]() for metric in metrics}
 
         def by_bucket(rows_queryset, *keys):
             return rows_queryset.values("bucket", *keys).annotate(**aggregates).order_by("bucket")
@@ -321,7 +365,7 @@ class TimeseriesView(ApiView):
             ranked = (
                 queryset.exclude(**{f"{key}__isnull": True})
                 .values(key)
-                .annotate(rank=METRICS[metrics[0]]())
+                .annotate(rank=functions[metrics[0]]())
                 .order_by("-rank", key)[:top]
             )
             keys = [row[key] for row in ranked]
@@ -371,14 +415,14 @@ class TimeseriesView(ApiView):
             series.append({**head, **values})
         timeseries = {
             "interval": interval,
-            "dateon": "first" if field == "first_uploaded_at" else "last",
+            "dateon": "first" if dateon == "first_uploaded_at" else "last",
             "metrics": metrics,
             "buckets": [iso(moment) for moment in buckets],
             "series": series,
         }
         if groupby:
             timeseries["groupby"] = groupby
-        return {"timeseries": timeseries}, None, {}
+        return {"timeseries": timeseries}, None, {"table": table}
 
 
 @schema(
