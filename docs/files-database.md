@@ -19,6 +19,7 @@ Merged on 2026-12-18 from the former TODO.md, todo2.md and init.md. Moved from h
   - `imageinfo` describes the latest version only: `first_uploaded_at` needs the file history (`iilimit=max`) where a file has several versions.
 - **Filename parsing**: npm [`@hugolpz/lingualibre`](https://www.npmjs.com/package/@hugolpz/lingualibre) ≥ 0.5.0 (source [hugolpz/lingualibre-records](https://github.com/hugolpz/lingualibre-records)), `filenameToProperties`. Single source of truth, also used by lingua-libre/front-end and lingualibre.org. Works on titles without the uploader; problems come back in `warnings`, stored in `parse_warnings`. The backend is Python, so the Node steps live in this repo (`package.json`, `@hugolpz/lingualibre` ^0.5.0) and write NDJSON for the importer.
 - **Schema: one flat `records` table**, plus a `languages` table joined on `language_qid`. Every field of a row comes from one filename and one file, and recordists and locutors have no other attributes here, so normalized `Locutor` / `Recordist` tables would add joins and make upserts harder for little gain. Indexes on `language_qid`, `recordist`, `locutor` and the dates serve the `GROUP BY` / `COUNT(DISTINCT)` queries; benchmark them on 2M rows in MariaDB, and add summary tables refreshed at import only if they are too slow.
+  - **Summary table `records_monthly`** (2026-12-21): distinct recordists per month over many languages took 10–15 s on 1.7M records, past the 10 s query limit. See [Summary table](#summary-table-records_monthly).
   - **No `locutors` table** (2026-12-19): speaker profiles (gender, place of residence, year of birth, languages, licence) belong to the lingua-libre app (`lingua-libre/locutors/`), which handles that data. This database keeps only the `locutor` name parsed from the filename; a client that needs a profile asks the lingua-libre app.
 - **Live updates: EventStreams `recentchange`**, filtered on `wiki == 'commonswiki'` and the title (`LINGUALIBRE_FILENAME`, `^File:LL-Q\d+.*\.(wav|ogg|webm)$`). It works whatever OAuth consumer or tool uploaded the file, unlike filtering on the Lingua Libre consumers 14580, 14996, 15019. Uploads come as log events (`log_type: upload`); moves and deletions (`move`, `delete`) also matter, as they rename or remove rows.
 - **Titles from dumps, as a checker**: `commonswiki-YYYYMMDD-all-titles.gz` (~1.7 GB, monthly) fetched with `CommonsDownloadTool/helpers/titles_fetcher.py -n 6 -x LL-Q` which producing`lingua-libre-filesdata/CommonsDownloadTool/tmp/titles.txt` (76MB),
@@ -54,6 +55,87 @@ Check legitimacy, then upsert:
 A title already in the database is updated with what the source brings (e.g. a new uploader and date after a re-upload), and its `db_source`, `db_source_at` and `db_updated_at` columns are stamped.
 
 ## Data model (draft)
+
+### Schema
+
+Four tables. `records` holds the data; `languages` describes the languages; `records_monthly` is computed from `records`; `sync_state` belongs to the live worker. Solid lines are foreign keys, the dotted line a derived table.
+
+```mermaid
+erDiagram
+    languages ||--o{ records : "language_qid"
+    languages ||--o{ records_monthly : "language_qid"
+    records }|..o| records_monthly : "counted in"
+
+    languages {
+        varchar(32) qid PK "Wikidata QID, e.g. Q150"
+        varchar(255) label "English label"
+        varchar(255) native_label
+        varchar(16) type "spoken or signed"
+        varchar(16) iso639_3
+        varchar(8) iso639_1
+        varchar(32) lingualibre_id
+        varchar(255) commons_category
+        bigint speakers "planned, Wikidata P1098"
+        float latitude "planned, Wikidata P625"
+        float longitude "planned, Wikidata P625"
+        varchar(32) ethnologue_status "planned, Wikidata P3823"
+        int records_count "summary column"
+        int recordists_count "summary column"
+        int locutors_count "summary column"
+        datetime first_uploaded_at "summary column"
+        datetime last_uploaded_at "summary column"
+        varchar(64) db_source
+        datetime db_source_at
+        datetime db_created_at
+        datetime db_updated_at
+    }
+
+    records {
+        bigint id PK
+        varchar(255) title UK "without File:, binary collation"
+        bigint page_id UK
+        bigint revision_id
+        varchar(32) language_qid FK "no database constraint"
+        varchar(16) iso639_3
+        varchar(255) recordist "binary collation"
+        varchar(255) locutor "binary collation"
+        text transcription "prefix index"
+        varchar(255) qualifier
+        varchar(32) media_type
+        json parse_warnings
+        varchar(255) last_uploader "binary collation"
+        datetime first_uploaded_at
+        datetime last_uploaded_at
+        varchar(2000) url
+        bigint size
+        varchar(64) db_source
+        datetime db_source_at
+        datetime db_created_at
+        datetime db_updated_at
+        json db_notes
+    }
+
+    records_monthly {
+        bigint id PK
+        varchar(32) language_qid FK,UK "no database constraint"
+        datetime month UK "first instant of the UTC month"
+        varchar(255) recordist UK "binary collation"
+        int records "files in this language, month, recordist"
+    }
+
+    sync_state {
+        varchar(32) name PK "live"
+        datetime last_event_at
+        text last_event_id "EventStreams Last-Event-ID"
+        datetime heartbeat_at
+        datetime started_at
+        json counts
+    }
+```
+
+Notation: crow's foot cardinality (`||` exactly one, `o{` zero or more, `}|` one or more, `o|` zero or one); `PK` primary key, `FK` foreign key, `UK` part of a unique key. `language_qid` refers to `languages.qid` without a database constraint (titles can carry QIDs missing from `languages`). A record is counted in exactly one `records_monthly` row, none when it has no `first_uploaded_at`. Indexes are listed with each table below.
+
+### Tables
 
 Field names follow the `@hugolpz/lingualibre` properties. The old drafts used `author`/`username`, `expression`/`item`, `upload_date`/`created_at`.
 
@@ -106,12 +188,46 @@ Composite indexes: (`language_qid`, `first_uploaded_at`), (`recordist`, `first_u
 | `records_count`, `recordists_count`, `locutors_count`, `first_uploaded_at`, `last_uploaded_at` | computed | Summary columns refreshed after each import and by the live worker, so language lists and maps need no `GROUP BY` over `records` |
 | `db_source`, `db_source_at`, `db_created_at`, `db_updated_at` | sync | As in `records`; e.g. `db_source` = `npm/@hugolpz/lingualibre@0.5.0` |
 
+### Summary table `records_monthly`
+
+Added 2026-12-21 (migration `0006`, code in `records/monthly.py`). One row per language, month of first upload and recordist, with the number of files:
+
+| `language_qid` | `month` | `recordist` | `records` |
+| --- | --- | --- | --- |
+| `Q150` | `2024-03-01T00:00:00Z` | `Alice` | 3 |
+| `Q150` | `2024-03-01T00:00:00Z` | `Bob` | 120 |
+| `Q1860` | `2024-03-01T00:00:00Z` | `Alice` | 5 |
+
+- **Why**: monthly charts count distinct recordists over a language selection. On `records`, MariaDB reads one row per file (1.2M for every language but French) and looks up the recordist of each, as the (`language_qid`, `first_uploaded_at`) index does not hold it: 10–15 s, past the 10 s limit (`503 timeout`). A recordist records many files in one language in one month, so 1,662,747 records fold into 7,502 rows.
+- **Reads**: records = `SUM(records)`, recordists = `COUNT(DISTINCT recordist)`, languages = `COUNT(DISTINCT language_qid)`, grouped by month. Distinct counts stay right for any selection, as each row keeps its recordist.
+- **Keys**: unique (`language_qid`, `month`, `recordist`), which also serves language filters; indexes (`recordist`, `month`) and (`month`). `recordist` uses `utf8mb4_bin`, as in `records`, so usernames that differ only by case stay apart.
+- **Upkeep**:
+  - `import_dump --type files` rebuilds the whole table after each import (about 5 s); so does migration `0006`.
+  - `live_sync` collects the (language, month) pairs its uploads, moves and deletions touch, and recomputes those rows from `records` with the language summaries, at most once a minute. A move counts in both its old and new pair.
+  - After a doubt (a crash between the record write and the refresh), any files import rebuilds it, or `manage.py shell -c "from records.monthly import rebuild_monthly; rebuild_monthly()"`.
+- **Used by** `stats/timeseries` when the request allows it, else `records` as before; `meta.table` says which (`records_monthly` or `records`). It needs all of:
+  - `interval` `month`, `quarter` or `year`, on `first_uploaded_at` (not `dateon=last`);
+  - `metric` among `records`, `recordists`, `languages`;
+  - `groupby` none, `language` or `recordist`;
+  - filters among `language`, `type`, `recordist` (exact), and `from`/`to`/`period` on whole months.
+- **Speed**, local MariaDB 11.8, 1.66M records, monthly series:
+
+| Selection | Metric | `records` | `records_monthly` |
+| --- | --- | --- | --- |
+| All languages | records | 1.98 s | 0.02 s |
+| All languages | recordists | timeout (> 10 s) | 0.03 s |
+| All languages | languages | 6.01 s | 0.02 s |
+| All but French | recordists | timeout (> 10 s) | 0.03 s |
+| French | recordists | 7.47 s | 0.01 s |
+
+- **Not covered**: days and weeks, `dateon=last`, the `locutors` and `transcriptions` metrics, and the other filters still read `records`. The alternative, adding `recordist` to the (`language_qid`, `first_uploaded_at`) index, would cover them all but still reads one index entry per file (likely 1–3 s for all languages, not measured); worth adding if one of those queries becomes slow.
+
 ## Pipeline
 
 1. **Live** (built 2026-12-19): `manage.py live_sync` runs `node sync/live.mjs` and applies the lines it prints.
    - Node reads EventStreams `recentchange` (Server-Sent Events, reconnecting with `Last-Event-ID`) and keeps the `commonswiki` file log events whose title, or move target, matches `LINGUALIBRE_FILENAME`: `upload/upload`, `upload/overwrite`, `upload/revert`, `delete/restore` → `upsert`; `move/move` → `move` (`row` null when the new title is not a recording); `delete/delete` → `delete`. File info comes from `prop=imageinfo`, 50 titles per request, with a second try 3 s later for files not visible yet; redirects and missing pages are skipped. Rows have the backfill's columns, `db_source` `EventStreams/recentchange`.
    - Every 5 s Node prints `{"op":"position","event_at","id"}` after flushing what came before. Python then commits and saves the position in `sync_state` (name `live`, with a heartbeat and counts since the start), only forward. A restart resumes one minute before the saved position (upserts are idempotent); positions older than 7 days (EventStreams retention) need a backfill with `--since`.
-   - Moves rename the row in place (same id, first upload date kept; properties re-parsed from the new title); moves out of the pattern and deletions delete the row (Commons stays the source of truth: a restore upserts it again). Language summary columns are refreshed at most once a minute for the languages touched.
+   - Moves rename the row in place (same id, first upload date kept; properties re-parsed from the new title); moves out of the pattern and deletions delete the row (Commons stays the source of truth: a restore upserts it again). Language summary columns and `records_monthly` rows are refreshed at most once a minute for the languages and months touched.
    - `status` shows the position (`last_live_event_at`, `live_lag_seconds`), `live_heartbeat_at`, `live_started_at` and `live_counts`.
    - Replaying the global stream runs at about 2–7× real time: catching up after hours of downtime takes minutes. Toolforge: `toolforge jobs run live-sync --continuous --command "…/manage.py live_sync"`.
 2. **Backfill** (Node): list the language subcategories, stream their files with `streamCategoryRecordings()`, parse each title with `filenameToProperties()`, write NDJSON.
@@ -189,7 +305,7 @@ Examples:
 
 - Every endpoint and parameter is listed at `/api/v1/docs/` (Swagger UI from the OpenAPI schema); `/api/v1/` gives a short help in JSON. Paths take a trailing slash or not.
 - `records`: `query.records` = rows; with `titles`, also `normalized` (`[{"from", "to"}]`) and `missing` (`[{"title"}]`), and the filters, `sort`, `limit` and `continue` are ignored with a warning.
-- `stats/timeseries`: `query.timeseries` = `{interval, dateon, metrics, buckets: [ISO start of each bucket], series: [{key, label?, <metric>: [one value per bucket]}], groupby?}`. Arrays line up with `buckets`, as charting libraries expect. With `groupby`, the last series is `{"other": true, ...}` (all other values, computed with its own query, so distinct counts stay right). Weeks start on Monday. Buckets run from `from` (or the first data) to `to` (or now); at most 10,000.
+- `stats/timeseries`: `query.timeseries` = `{interval, dateon, metrics, buckets: [ISO start of each bucket], series: [{key, label?, <metric>: [one value per bucket]}], groupby?}`. Arrays line up with `buckets`, as charting libraries expect. With `groupby`, the last series is `{"other": true, ...}` (all other values, computed with its own query, so distinct counts stay right). Weeks start on Monday. Buckets run from `from` (or the first data) to `to` (or now); at most 10,000. `meta.table` is `records_monthly` when the summary table answered, else `records`.
 - `stats/groups`: `query.groups` = `[{<key>: value, label?, <metric>: n}]`; `year` gives `2026`, `month` gives `"2026-12"`. Its `continue` token holds an offset (aggregated rows have no stable key) tied to the query: an exception to keyset continuation.
 - `stats/summary`: `query.summary` = totals of every metric, `first_uploaded_at`, `last_uploaded_at`, and `windows` `24h`, `7d`, `30d`, each with records, recordists, locutors, languages and `previous` (the span before); `meta.windowend` is the time the windows end.
 - `recordists/{name}`: totals, `languages_list` (`qid`, `label`, `records`, first and last upload) and `locutors_list` (`locutorlimit`, default 50); takes the shared filters.
@@ -200,7 +316,7 @@ Examples:
 
 ### Practices for dashboards
 
-- **Speed**: the indexes of the data model; heavy aggregates from summary columns or tables refreshed at import; a time budget per query (MariaDB `max_statement_time`) that answers `503` with `{"error": {"code": "timeout"}}` instead of hanging.
+- **Speed**: the indexes of the data model; heavy aggregates from summary columns (`languages`) and tables (`records_monthly`) refreshed at import and by the live worker; a time budget per query (MariaDB `max_statement_time`) that answers `503` with `{"error": {"code": "timeout"}}` instead of hanging.
 - **Caching**: `ETag` and `Last-Modified` from the last sync, `304` on conditional requests; `Cache-Control: public, max-age=60` on lists and stats, longer for closed periods (a past month no longer changes); a server-side cache for stats, keyed on the normalized query.
 - **Reactivity**: dashboards poll `status` (or any endpoint) with conditional requests, cheap while nothing changed, and refresh their widgets when `dataupdated` moves. A later option, not in v1: `GET /api/v1/stream`, a server-sent events feed of the rows the live worker upserts.
 - **CORS**: `GET` from any origin; public data, no cookies, no authentication.
