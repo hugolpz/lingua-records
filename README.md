@@ -18,6 +18,17 @@ cp config.ini.sample config.ini   # then fill in the database (and bot) settings
 .venv/bin/python manage.py import_dump --type languages
 ```
 
+## Start everything
+
+```bash
+./start.sh build            # once: tables, languages, every recording from Commons (hours); build --languages ppl,oci for a few
+./start.sh                  # the API and the live sync, in the background; --deck adds lingua-deck (../../lingua-deck)
+./start.sh status           # what runs, and how far behind the live sync is
+./start.sh stop [api|live|deck]
+```
+
+Logs and PIDs in `tmp/`. The steps it runs are below.
+
 ## Load recordings
 
 ```bash
