@@ -4,7 +4,10 @@ Commons) and `languages`. Data model: docs/files-database.md. No `locutors`
 table: speaker profiles belong to the lingua-libre app.
 """
 
+from django.conf import settings
 from django.db import models
+
+BINARY = settings.BINARY_COLLATION  # case- and accent-sensitive
 
 
 class Language(models.Model):
@@ -27,7 +30,7 @@ class Language(models.Model):
         max_length=255, null=True, blank=True, help_text="e.g. Lingua Libre pronunciation-fra"
     )
 
-    # Planned, from Wikidata
+    # Planned, from Wikidata (todo.md: Languages sync from Wikidata)
     speakers = models.PositiveBigIntegerField(null=True, blank=True, help_text="Wikidata P1098")
     latitude = models.FloatField(null=True, blank=True, help_text="Wikidata P625")
     longitude = models.FloatField(null=True, blank=True, help_text="Wikidata P625")
@@ -58,9 +61,8 @@ class Language(models.Model):
 class Record(models.Model):
     """One current Lingua Libre file on Commons: filename properties and file info."""
 
-    title = models.CharField(max_length=255, unique=True, help_text="Without File:, with spaces")
+    title = models.CharField(max_length=255, unique=True, db_collation=BINARY, help_text="Without File:, with spaces")
     page_id = models.PositiveBigIntegerField(null=True, blank=True, unique=True)
-    revision_id = models.PositiveBigIntegerField(null=True, blank=True)
 
     # From the filename, parsed by @hugolpz/lingualibre filenameToProperties()
     language = models.ForeignKey(
@@ -68,20 +70,20 @@ class Record(models.Model):
         on_delete=models.DO_NOTHING,
         db_constraint=False,  # titles can carry QIDs missing from `languages`
         db_column="language_qid",
-        db_index=False,  # covered by the (language_qid, first_uploaded_at) index
+        db_index=False,  # covered by records_lang_first_idx
         related_name="records",
         help_text="P407",
     )
     iso639_3 = models.CharField(max_length=16, null=True, blank=True)
-    recordist = models.CharField(max_length=255, help_text="P10893")
-    locutor = models.CharField(max_length=255, help_text="P10894")
-    transcription = models.TextField(help_text="P9533; prefix index on MariaDB")
+    recordist = models.CharField(max_length=255, db_collation=BINARY, help_text="P10893")
+    locutor = models.CharField(max_length=255, db_collation=BINARY, help_text="P10894")
+    transcription = models.TextField(help_text="P9533; case-insensitive; prefix index on MariaDB (in migration 0001)")
     qualifier = models.CharField(max_length=255, null=True, blank=True)
     media_type = models.CharField(max_length=32, null=True, blank=True, db_index=True, help_text="P1163")
     parse_warnings = models.JSONField(default=list, blank=True)
 
     # From the Commons API
-    last_uploader = models.CharField(max_length=255, null=True, blank=True, db_index=True)
+    last_uploader = models.CharField(max_length=255, null=True, blank=True, db_index=True, db_collation=BINARY)
     first_uploaded_at = models.DateTimeField(null=True, blank=True, db_index=True)
     last_uploaded_at = models.DateTimeField(null=True, blank=True, db_index=True)
     url = models.CharField(max_length=2000, null=True, blank=True)
@@ -92,12 +94,14 @@ class Record(models.Model):
     db_source_at = models.DateTimeField(null=True, blank=True)
     db_created_at = models.DateTimeField(auto_now_add=True)
     db_updated_at = models.DateTimeField(auto_now=True)
-    db_notes = models.JSONField(default=list, blank=True)
+    db_notes = models.JSONField(default=list, blank=True, help_text="Problems found by the planned dump checker")
 
     class Meta:
         db_table = "records"
         indexes = [
+            # A filter, then newest first: lists, time series, stats
             models.Index(fields=["language", "first_uploaded_at"], name="records_lang_first_idx"),
+            models.Index(fields=["iso639_3", "first_uploaded_at"], name="records_iso_first_idx"),
             models.Index(fields=["recordist", "first_uploaded_at"], name="records_recordist_first_idx"),
             models.Index(fields=["locutor", "first_uploaded_at"], name="records_locutor_first_idx"),
             # meta.dataupdated and ETags (MAX), status per source (loose index scan)
@@ -126,7 +130,7 @@ class RecordMonth(models.Model):
         related_name="months",
     )
     month = models.DateTimeField(help_text="First instant of the month (UTC) of first_uploaded_at")
-    recordist = models.CharField(max_length=255, help_text="utf8mb4_bin on MariaDB, as records.recordist")
+    recordist = models.CharField(max_length=255, db_collation=BINARY)
     records = models.PositiveIntegerField(help_text="Files of this recordist in this language and month")
 
     class Meta:

@@ -27,8 +27,9 @@ Merged on 2026-12-18 from the former TODO.md, todo2.md and init.md. Moved from h
   - all-titles also lists redirects (moved files), unflagged: each title it adds goes through the redirect check of the upsert rule.
 - **Stack**, modelled on the lingua-libre app (`lingua-libre/lingualibre/settings.py`, `requirements.txt`, `docker-compose.yml`), newer versions allowed: Python 3.11+, Django 5.2 LTS or newer, Django REST Framework, django-filter, django-cors-headers, `mysqlclient`, MariaDB `utf8mb4`.
   - **Settings in `config.ini`** (gitignored; `config.ini.sample` committed), read with `configparser` as in lingua-libre (2026-12-19): `[deployment]` `production`, `localhost`, `allowed_hosts`; `[security]` `django_secret_key`; `[database]` `host`, `port`, `name`, `user`, `password`; `[wikimedia_bot]` `username`, `password` for the Node sync, which reads the same file. The environment variables `BOT_USERNAME` / `BOT_PASSWORD` override `[wikimedia_bot]` (Toolforge envvars). `DEBUG` is off in production, which also sets `STRICT_TRANS_TABLES`.
-  - Local dev: the local MariaDB (11.8; no Docker on this machine): database `lingua_records` (`utf8mb4_unicode_ci`) and password user `lingua_records`, created 2026-12-19; credentials in `config.ini`. `records.title`, `recordist`, `locutor` and `last_uploader` use `utf8mb4_bin`: Commons titles and usernames are case-sensitive, and the default collation would merge titles that differ only by case. Docker Compose (`web`, `db`, `stream_worker`) can come later, like lingua-libre's.
+  - Local dev: the local MariaDB (11.8; no Docker on this machine): database `lingua_records` (`utf8mb4_unicode_ci`) and password user `lingua_records`, created 2026-12-19; credentials in `config.ini`. `records.title`, `recordist`, `locutor` and `last_uploader` use `utf8mb4_bin`: Commons titles and usernames are case-sensitive, and the default collation would merge titles that differ only by case. Declared on the fields with `db_collation=settings.BINARY_COLLATION` (`BINARY` on SQLite for the tests). Docker Compose (`web`, `db`, `stream_worker`) can come later, like lingua-libre's.
   - Tests: SQLite when `test` is in `sys.argv`, as in lingua-libre; the `GROUP BY` benchmark runs on MariaDB.
+  - **One initial migration** (2026-12-21): never deployed, so the seven migrations of the first days were folded into `0001_initial`, and the local database rebuilt from it (`revision_id`, never filled, dropped). Once deployed, schema changes get migrations again.
   - Production: Toolforge (`webservice python3.11 start`, ToolsDB, credentials from `~/replica.my.cnf` through `read_default_file`, as in lingua-libre). Toolforge has no systemd: long-running workers go through `toolforge jobs`.
 - **Repository**: [hugolpz/lingua-records](https://github.com/hugolpz/lingua-records), cloned at `LingualibreRecordsAPI/` inside the hugolpz/lingua-libre-datasets checkout, next to the Goal 1 scripts (2026-12-19). It is its own git repo, ignored there.
 - **Hosting**: Toolforge (ToolsDB), to confirm. With the API as source, no replica is needed, so a Cloud VPS would work too.
@@ -94,7 +95,6 @@ erDiagram
         bigint id PK
         varchar(255) title UK "without File:, binary collation"
         bigint page_id UK
-        bigint revision_id
         varchar(32) language_qid FK "no database constraint"
         varchar(16) iso639_3
         varchar(255) recordist "binary collation"
@@ -145,9 +145,8 @@ Field names follow the `@hugolpz/lingualibre` properties. The old drafts used `a
 | --- | --- | --- |
 | `title` | API, EventStreams or dump | Unique. Without `File:`, with spaces. |
 | `page_id` | API | |
-| `revision_id` | API (`prop=info`) | Not returned by `streamCategoryRecordings()`: optional |
 | `language_qid` | parser `P407` | Indexed |
-| `iso639_3` | parser | `null` for early titles |
+| `iso639_3` | parser | Indexed with `first_uploaded_at` (filter `iso639_3=ron`: all 24,123 Romanian rows in 0.8 s, 6.5 s before). `null` for early titles. |
 | `recordist` | parser `P10893` | Indexed. Lingua Libre user who recorded. |
 | `locutor` | parser `P10894` | Indexed. Speaker; often the recordist, not always. |
 | `transcription` | parser `P9533` | `TEXT`: sentences can exceed 2,000 characters; prefix index |
@@ -190,7 +189,7 @@ Composite indexes: (`language_qid`, `first_uploaded_at`), (`recordist`, `first_u
 
 ### Summary table `records_monthly`
 
-Added 2026-12-21 (migration `0006`, code in `records/monthly.py`). One row per language, month of first upload and recordist, with the number of files:
+Added 2026-12-21 (code in `records/monthly.py`). One row per language, month of first upload and recordist, with the number of files:
 
 | `language_qid` | `month` | `recordist` | `records` |
 | --- | --- | --- | --- |
@@ -202,7 +201,7 @@ Added 2026-12-21 (migration `0006`, code in `records/monthly.py`). One row per l
 - **Reads**: records = `SUM(records)`, recordists = `COUNT(DISTINCT recordist)`, languages = `COUNT(DISTINCT language_qid)`, grouped by month. Distinct counts stay right for any selection, as each row keeps its recordist.
 - **Keys**: unique (`language_qid`, `month`, `recordist`), which also serves language filters; indexes (`recordist`, `month`) and (`month`). `recordist` uses `utf8mb4_bin`, as in `records`, so usernames that differ only by case stay apart.
 - **Upkeep**:
-  - `import_dump --type files` rebuilds the whole table after each import (about 5 s); so does migration `0006`.
+  - `import_dump --type files` rebuilds the whole table after each import (about 5 s).
   - `live_sync` collects the (language, month) pairs its uploads, moves and deletions touch, and recomputes those rows from `records` with the language summaries, at most once a minute. A move counts in both its old and new pair.
   - After a doubt (a crash between the record write and the refresh), any files import rebuilds it, or `manage.py shell -c "from records.monthly import rebuild_monthly; rebuild_monthly()"`.
 - **Used by** `stats/timeseries` when the request allows it, else `records` as before; `meta.table` says which (`records_monthly` or `records`). It needs all of:

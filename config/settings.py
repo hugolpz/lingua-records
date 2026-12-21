@@ -105,6 +105,10 @@ if "test" in sys.argv:
         "NAME": BASE_DIR / "test.sqlite3",
     }
 
+# Collation of the case-sensitive columns (titles, usernames): Commons tells `Paris` from
+# `paris`, the default utf8mb4_unicode_ci does not and would merge such titles
+BINARY_COLLATION = "BINARY" if DATABASES["default"]["ENGINE"].endswith("sqlite3") else "utf8mb4_bin"
+
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
     {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},

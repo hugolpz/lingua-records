@@ -28,13 +28,10 @@ def key_of(record):
     return (record.language_id, month_of(record.first_uploaded_at))
 
 
-def rebuild_monthly(Record=None, RecordMonth=None):
-    """
-    Recomputes the whole table from `records`. Returns its row count. The model classes
-    can be passed, for a data migration (historical models).
-    """
-    if Record is None or RecordMonth is None:
-        from .models import Record, RecordMonth
+def rebuild_monthly():
+    """Recomputes the whole table from `records`. Returns its row count."""
+    from .models import Record, RecordMonth
+
     rows = (
         Record.objects.exclude(first_uploaded_at__isnull=True)
         .annotate(bucket=TruncMonth("first_uploaded_at", tzinfo=UTC))
