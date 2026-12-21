@@ -9,8 +9,7 @@ from datetime import timedelta
 from django.db.models import Count, Max, Min, Q, Sum
 from django.db.models.functions import TruncDay, TruncMonth, TruncQuarter, TruncWeek, TruncYear
 from django.utils import timezone
-from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema, extend_schema_view
 
 from .api import (
     FILTER_PARAMETERS,
@@ -20,6 +19,7 @@ from .api import (
     METRIC_PARAMETER,
     METRICS,
     QID,
+    QUERY_TIME_LIMIT,
     UTC,
     ApiError,
     ApiView,
@@ -103,12 +103,73 @@ def monthly_queryset(params, interval, metrics, groupby):
     return queryset
 
 
-def schema(summary, parameters=(), filters=True, paged=False, **kwargs):
-    """OpenAPI description of an endpoint's GET (shown at /api/v1/docs/)."""
-    parameters = list(parameters) + (FILTER_PARAMETERS if filters else []) + (LIMIT_PARAMETERS if paged else [])
-    return extend_schema_view(
-        get=extend_schema(summary=summary, parameters=parameters, responses=OpenApiTypes.OBJECT, **kwargs)
+# --- OpenAPI (shown at /api/v1/docs/) ----------------------------------------------
+
+def obj(description="", **properties):
+    """An OpenAPI object schema; a property given as a string is a string described by it."""
+    properties = {k: {"type": "string", "description": v} if isinstance(v, str) else v for k, v in properties.items()}
+    return {"type": "object", "description": description, "properties": properties}
+
+
+def array(items, description=""):
+    return {"type": "array", "items": items, "description": description}
+
+
+INT = {"type": "integer"}
+TIME = {"type": "string", "format": "date-time"}
+ERROR = obj(
+    "Every error, with a real HTTP status",
+    error=obj(code="Machine-readable code", info="Human-readable message", param="The parameter at fault, if one"),
+    meta=obj(curtimestamp=TIME),
+)
+ERRORS = {
+    400: OpenApiResponse(ERROR, "Bad parameter: badvalue, missingparam, toomanyvalues, invalidparammix, badcontinue"),
+    429: OpenApiResponse(ERROR, "ratelimited: too many requests from this address"),
+    503: OpenApiResponse(ERROR, f"timeout: the query took over {QUERY_TIME_LIMIT} s; narrow the filters"),
+}
+
+
+def envelope(query, meta=None, paged=False):
+    """The response body every endpoint shares, around its `query`."""
+    properties = {"batchcomplete": {"type": "boolean"}}
+    if paged:
+        properties["continue"] = obj("Only when more rows remain", **{"continue": "Send it back as continue="})
+    properties["query"] = obj(**query)
+    properties["warnings"] = obj("Unrecognized parameters and other notices", main=array({"type": "string"}))
+    properties["meta"] = obj(
+        curtimestamp={**TIME, "description": "Time of the response"},
+        dataupdated={**TIME, "description": "Last change to the records"},
+        **(meta or {}),
     )
+    return {"type": "object", "properties": properties}
+
+
+def schema(summary, parameters=(), filters=True, paged=False, query=None, meta=None, description="",
+           not_found=None, **kwargs):
+    """OpenAPI description of an endpoint's GET: parameters, response body (`query` and extra `meta`), errors."""
+    parameters = list(parameters) + (FILTER_PARAMETERS if filters else []) + (LIMIT_PARAMETERS if paged else [])
+    if paged:
+        meta = {"limit": {**INT, "description": "Rows per page"}, **(meta or {})}
+    responses = {200: OpenApiResponse(envelope(query or {}, meta, paged), "Success"), **ERRORS}
+    if not_found:
+        responses[404] = OpenApiResponse(ERROR, not_found)
+    return extend_schema_view(
+        get=extend_schema(summary=summary, description=description or summary, parameters=parameters,
+                          responses=responses, **kwargs)
+    )
+
+
+RECORD = obj("One file; prop picks the columns", **{
+    name: ({**INT} if name in ("page_id", "size") else {**TIME} if name.endswith("_at")
+           else array({"type": "string"}) if name == "parse_warnings" else "")
+    for name in RECORD_FIELDS
+})
+LANGUAGE = obj("One language; prop picks the columns", **{
+    name: ({**INT} if name.endswith("_count") or name == "speakers" else {"type": "number"} if name in ("latitude", "longitude")
+           else {**TIME} if name.endswith("_at") else "")
+    for name in LANGUAGE_FIELDS
+})
+COUNTS = obj(records=INT, recordists=INT, locutors=INT, languages=INT)
 
 
 def props(params, public, db):
@@ -149,6 +210,13 @@ def normalize_title(title):
                                      "last_uploaded_at", "title", "-title"]),
     ],
     paged=True,
+    description="Rows of `records`, newest first by default. With `titles`, a lookup that also lists "
+    "`normalized` titles and `missing` ones.",
+    query={
+        "records": array(RECORD),
+        "normalized": array(obj(**{"from": "", "to": ""}), "With titles: titles rewritten as stored"),
+        "missing": array(obj(title=""), "With titles: titles not found"),
+    },
 )
 class RecordsView(ApiView):
     SORTS = ["-first_uploaded_at", "first_uploaded_at", "-last_uploaded_at", "last_uploaded_at", "title", "-title"]
@@ -190,7 +258,7 @@ class RecordsView(ApiView):
         return query, None, {}
 
 
-@schema("Number of recordings for the filters, without rows")
+@schema("Number of recordings for the filters, without rows", query={"count": INT})
 class RecordsCountView(ApiView):
     def run(self, params):
         return {"count": filter_records(Record.objects.all(), params).count()}, None, {}
@@ -213,6 +281,8 @@ class RecordsCountView(ApiView):
     ],
     filters=False,
     paged=True,
+    query={"languages": array(LANGUAGE)},
+    description="Rows of `languages`, with counts refreshed after imports and by the live sync.",
     operation_id="languages_list",
 )
 class LanguagesView(ApiView):
@@ -246,6 +316,8 @@ class LanguagesView(ApiView):
     [param("qid", "Wikidata QID, e.g. Q150", location=OpenApiParameter.PATH, required=True),
      param("prop", "Columns; db adds the db_* columns")],
     filters=False,
+    query={"language": LANGUAGE},
+    not_found="nosuchlanguage: no language with this QID",
     operation_id="language_retrieve",
 )
 class LanguageView(ApiView):
@@ -264,6 +336,13 @@ class LanguageView(ApiView):
     "One recordist: counts, languages and locutors, with the shared filters",
     [param("name", "Username, spaces or _", location=OpenApiParameter.PATH, required=True),
      param("locutorlimit", "Locutors listed, 1–500 (default 50)")],
+    query={"recordist": obj(
+        name="", records=INT, languages=INT, locutors=INT, transcriptions=INT,
+        first_uploaded_at=TIME, last_uploaded_at=TIME,
+        languages_list=array(obj(qid="", label="", records=INT, first_uploaded_at=TIME, last_uploaded_at=TIME)),
+        locutors_list=array(obj(name="", records=INT), "Up to locutorlimit, most records first"),
+    )},
+    not_found="nosuchrecordist: no recordings by this name, for these filters",
 )
 class RecordistView(ApiView):
     def run(self, params, name):
@@ -337,6 +416,23 @@ def next_bucket(moment, interval):
         param("groupby", "Split into one series per value of a key", enum=list(GROUP_KEYS)),
         param("top", "With groupby: series kept, 1–50 (default 10); the rest is summed in other"),
     ],
+    description="One value per bucket and metric, 0 for empty buckets. Monthly, quarterly and yearly series "
+    "of records, recordists or languages by first upload date are read from the summary table "
+    "`records_monthly` (milliseconds), unless a filter needs `records` (locutor, transcription, iso639_3, "
+    "media_type, haswarnings, last_uploader, a non-exact recordist match, a range that cuts a month); "
+    "`meta.table` says which table answered.",
+    query={"timeseries": obj(
+        interval="", dateon="", groupby="Present with groupby",
+        metrics=array({"type": "string"}),
+        buckets=array(TIME, "Start of each bucket (UTC)"),
+        series=array(obj(
+            "One series, or one per group plus other",
+            key="The group value (with groupby)", other={"type": "boolean", "description": "The groups beyond top, summed"},
+            records=array(INT, "One property per metric, one value per bucket"),
+        )),
+    )},
+    meta={"table": {"type": "string", "enum": ["records_monthly", "records"],
+                    "description": "Table that answered: the summary records_monthly, or records"}},
 )
 class TimeseriesView(ApiView):
     def run(self, params):
@@ -433,6 +529,8 @@ class TimeseriesView(ApiView):
         param("sort", "A metric or a key, - for descending (default -<first metric>)"),
     ],
     paged=True,
+    query={"groups": array(obj("One property per groupby key and per metric", recordist="e.g. with groupby=recordist",
+                                records=INT))},
 )
 class GroupsView(ApiView):
     def run(self, params):
@@ -484,7 +582,17 @@ class GroupsView(ApiView):
         return {"groups": groups}, token, {"limit": limit}
 
 
-@schema("Totals for the filters, with the last 24 hours, 7 and 30 days and the span before each")
+@schema(
+    "Totals for the filters, with the last 24 hours, 7 and 30 days and the span before each",
+    query={"summary": obj(
+        records=INT, recordists=INT, locutors=INT, languages=INT, transcriptions=INT,
+        first_uploaded_at=TIME, last_uploaded_at=TIME,
+        windows=obj("24h, 7d and 30d: counts in the window, and in the span before it", **{
+            window: obj(**COUNTS["properties"], previous=COUNTS) for window in ("24h", "7d", "30d")
+        }),
+    )},
+    meta={"windowend": {**TIME, "description": "End of the windows"}},
+)
 class SummaryView(ApiView):
     WINDOWS = {"24h": timedelta(days=1), "7d": timedelta(days=7), "30d": timedelta(days=30)}
     WINDOW_METRICS = ["records", "recordists", "locutors", "languages"]
@@ -519,7 +627,16 @@ class SummaryView(ApiView):
 # --- status and help -----------------------------------------------------------
 
 
-@schema("Data freshness: last sync per source, row counts, live lag", filters=False)
+@schema(
+    "Data freshness: last sync per source, row counts, live lag",
+    filters=False,
+    query={"status": obj(
+        records=INT, languages=INT, languages_with_records=INT,
+        sources=array(obj(db_source="", records=INT, last_read_at=TIME)),
+        last_live_event_at=TIME, live_lag_seconds=INT, live_heartbeat_at=TIME, live_started_at=TIME,
+        live_counts=obj("Changes applied since live_started_at", upsert=INT, move=INT, delete=INT, skipped=INT),
+    )},
+)
 class StatusView(ApiView):
     cache_seconds = 10
 
@@ -563,7 +680,12 @@ ENDPOINTS = [
 ]
 
 
-@schema("This help: endpoints, shared filters and links", filters=False)
+@schema(
+    "This help: endpoints, shared filters and links",
+    filters=False,
+    query={"endpoints": array(obj(path="", description="")), "sharedfilters": obj(), "conventions": obj(),
+           "links": obj(docs="", openapi=""), "counts": obj(records=INT, languages=INT)},
+)
 class HelpView(ApiView):
     def run(self, params):
         absolute = self.request.build_absolute_uri

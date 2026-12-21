@@ -270,3 +270,16 @@ class LanguagesRecordistsStatusTests(ApiTestCase):
         paths = self.client.get("/api/v1/openapi.json", HTTP_ACCEPT="application/json").json()["paths"]
         for path in ("/api/v1/records", "/api/v1/stats/groups", "/api/v1/languages/{qid}", "/api/v1/status"):
             self.assertTrue(any(p.rstrip("/") == path for p in paths), path)
+
+    def test_openapi_documents_responses_and_errors(self):
+        paths = self.client.get("/api/v1/openapi.json", HTTP_ACCEPT="application/json").json()["paths"]
+        for path, operation in paths.items():
+            get = operation["get"]
+            with self.subTest(path=path):
+                self.assertNotIn("Subclasses", get["description"])  # not ApiView's docstring
+                self.assertLessEqual({"200", "400", "503"}, set(get["responses"]))
+                body = get["responses"]["200"]["content"]["application/json"]["schema"]["properties"]
+                self.assertLessEqual({"batchcomplete", "query", "meta"}, set(body))
+        meta = paths["/api/v1/stats/timeseries/"]["get"]["responses"]["200"]["content"]["application/json"]
+        self.assertIn("table", meta["schema"]["properties"]["meta"]["properties"])
+        self.assertIn("404", paths["/api/v1/languages/{qid}/"]["get"]["responses"])
